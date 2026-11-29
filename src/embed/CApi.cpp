@@ -4,6 +4,7 @@
 #include "common/Json.hpp"
 #include "common/Log.hpp"
 #include "server/Server.hpp"
+#include "server/ViewDistance.hpp"
 
 #include <atomic>
 #include <memory>
@@ -64,6 +65,7 @@ PERLITE_API perlite_server* perlite_create(const perlite_options* options) {
         config.dataDir = dir;
         if (config.pluginDir.empty())
             config.pluginDir = dir + "/plugins";
+        config.loopbackOnly = options && options->loopback_only;
         if (options && options->config_json) {
 
             json::Value over;
@@ -72,8 +74,13 @@ PERLITE_API perlite_server* perlite_create(const perlite_options* options) {
                     config.name = over["name"].text;
                 if (over["port"].Int(0) > 0)
                     config.port = static_cast<uint16_t>(over["port"].Int());
-                if (over["view_distance"].Int(0) > 0)
-                    config.viewDistance = static_cast<uint32_t>(over["view_distance"].Int());
+                const auto distance = [&](const char* key) -> std::optional<int64_t> {
+                    const auto& value = over[key];
+                    return value.kind == json::Value::Kind::Number
+                        ? std::optional<int64_t>(value.Int()) : std::nullopt;
+                };
+                config.viewDistance = EmbeddedViewDistanceLimit(config.viewDistance, config.loopbackOnly,
+                                                                distance("view_distance"), distance("max_view_distance"));
                 if (over["max_players"].Int(0) > 0)
                     config.maxPlayers = static_cast<uint32_t>(over["max_players"].Int());
                 if (over["terrain_backend"].IsString())

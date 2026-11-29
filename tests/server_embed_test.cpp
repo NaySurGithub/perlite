@@ -6,6 +6,7 @@
 #include "protocol/Packets.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <thread>
 
@@ -20,7 +21,8 @@ template <class P> static bool SendPacket(Transport& t, BatchCodec& codec, const
 }
 
 static bool WaitFor(Transport& t, BatchCodec& codec, uint32_t id,
-                    std::vector<std::pair<uint32_t, std::vector<uint8_t>>>& seen) {
+                    std::vector<std::pair<uint32_t, std::vector<uint8_t>>>& seen,
+                    std::vector<uint8_t>* received = nullptr) {
     for (int i = 0; i < 200; i++) {
         std::vector<uint8_t> wire;
         while (t.TryReceive(wire)) {
@@ -35,6 +37,8 @@ static bool WaitFor(Transport& t, BatchCodec& codec, uint32_t id,
         }
         for (auto it = seen.begin(); it != seen.end(); ++it)
             if (it->first == id) {
+                if (received)
+                    *received = std::move(it->second);
                 seen.erase(it);
                 return true;
             }
@@ -52,7 +56,7 @@ int main() {
     CHECK(!embedded.Running());
     std::string error;
     CHECK(embedded.Start(dir.string(),
-                         "{\"terrain_backend\":\"cpu\",\"generator\":\"flat\",\"view_distance\":4}", error));
+                         "{\"terrain_backend\":\"cpu\",\"generator\":\"flat\",\"view_distance\":8,\"world_storage\":\"none\"}", error));
     if (!embedded.Running()) {
         std::fprintf(stderr, "start: %s\n", error.c_str());
         return 1;
@@ -91,6 +95,48 @@ int main() {
     CHECK(WaitFor(*transport, codec, proto::StartGamePacket::kId, seen));
 
     CHECK(WaitFor(*transport, codec, proto::CreativeContentPacket::kId, seen));
+
+    int centerX = 0, centerZ = 0;
+    const auto requestRadius = [&](int requested, int expected) {
+        proto::RequestChunkRadiusPacket radius;
+        radius.chunkRadius = requested;
+        radius.maxRadius = 128;
+        CHECK(SendPacket(*transport, codec, radius));
+        std::vector<uint8_t> body;
+        if (!WaitFor(*transport, codec, proto::ChunkRadiusUpdatePacket::kId, seen, &body)) {
+            CHECK(false);
+            return;
+        }
+        proto::ChunkRadiusUpdatePacket granted;
+        net::ReadStream stream(body.data(), body.size());
+        CHECK(Read(stream, granted) && stream.ok && granted.chunkRadius == expected);
+        if (!WaitFor(*transport, codec, proto::NetworkChunkPublisherUpdatePacket::kId, seen, &body)) {
+            CHECK(false);
+            return;
+        }
+        proto::NetworkChunkPublisherUpdatePacket publisher;
+        net::ReadStream publisherStream(body.data(), body.size());
+        CHECK(Read(publisherStream, publisher) && publisherStream.ok && publisher.radius == expected * 16u);
+        centerX = static_cast<int>(std::floor(publisher.coordinates.x / 16.0));
+        centerZ = static_cast<int>(std::floor(publisher.coordinates.z / 16.0));
+    };
+    requestRadius(8, 8);
+    requestRadius(24, 24);
+    requestRadius(2, 2);
+    requestRadius(12, 12);
+
+    bool outsideInitial = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!outsideInitial && std::chrono::steady_clock::now() < deadline) {
+        std::vector<uint8_t> body;
+        if (!WaitFor(*transport, codec, proto::LevelChunkPacket::kId, seen, &body))
+            continue;
+        proto::LevelChunkPacket chunk;
+        net::ReadStream stream(body.data(), body.size());
+        if (Read(stream, chunk) && stream.ok)
+            outsideInitial = std::abs(chunk.x - centerX) > 8 || std::abs(chunk.z - centerZ) > 8;
+    }
+    CHECK(outsideInitial);
 
     transport->Disconnect();
     CHECK(!transport->IsConnected());

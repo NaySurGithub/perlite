@@ -32,7 +32,8 @@ namespace perlite {
         std::string pluginDir;
         std::string blockDataDir;
         uint32_t maxPlayers = 20;
-        uint32_t viewDistance = 12;
+        // 0 follows each client; a positive value is the server maximum.
+        uint32_t viewDistance = 0;
         uint32_t tickRate = 20;
         int gameMode = 0;
         uint64_t seed = 0;

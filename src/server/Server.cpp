@@ -431,13 +431,13 @@ namespace perlite {
         while (tickTimes.size() > 101)
             tickTimes.pop_front();
         TickSections sections;
-        UpdateChunkViewers();
         chunks->Pump();
         sections.Mark("chunk pump");
         for (auto& w : otherWorlds)
             if (w)
                 w->Pump();
         Pump();
+        UpdateChunkViewers();
         sections.Mark("network");
         DrainLocate();
         const bool advance = !frozen || stepRemaining > 0 || sprintRemaining > 0;

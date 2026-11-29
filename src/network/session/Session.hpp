@@ -416,6 +416,9 @@ namespace perlite {
         int32_t radius = 0;
         ChunkPos center{0, 0};
         bool centerSent = false;
+        int streamRadius = 0;
+        size_t streamCursor = 0;
+        std::vector<ChunkPos> streamOrder;
         bool spawnSent = false;
         bool moved = false;
         std::unordered_set<ChunkPos, ChunkPosHash> sent;

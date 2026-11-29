@@ -1,4 +1,5 @@
 #include "server/Config.hpp"
+#include "server/ViewDistance.hpp"
 
 #include "common/Json.hpp"
 #include "common/Log.hpp"
@@ -39,8 +40,7 @@ namespace perlite {
         c.blockDataDir = root["block_data_dir"].String(c.blockDataDir);
         c.maxPlayers =
             static_cast<uint32_t>(std::clamp<int64_t>(root["max_players"].Int(c.maxPlayers), 1, 1000));
-        c.viewDistance =
-            static_cast<uint32_t>(std::clamp<int64_t>(root["view_distance"].Int(c.viewDistance), 2, 64));
+        c.viewDistance = NormalizeViewDistanceLimit(root["view_distance"].Int(c.viewDistance));
         c.tickRate = static_cast<uint32_t>(std::clamp<int64_t>(root["tick_rate"].Int(c.tickRate), 1, 200));
         c.gameMode = static_cast<int>(root["gamemode"].Int(c.gameMode));
         if (c.gameMode != 0 && c.gameMode != 1 && c.gameMode != 2 && c.gameMode != 6)
@@ -267,7 +267,7 @@ namespace perlite {
              "UDP port(s) for gameplay traffic: a port, or a first-last range, or public:local."},
             {"enable-lan-visibility", "true",
              "Show the server under Friends > LAN Games (UDP 7551 on the local network)."},
-            {"view-distance", "12", "Farthest chunk distance sent to players."},
+            {"view-distance", "12", "Maximum client-requested chunk distance (2 to 128); 0 follows each client."},
             {"tick-distance", "4", "Chunk distance around players where blocks and mobs are ticked (4 to 12)."},
             {"player-idle-timeout", "30", "Minutes before an idle player is kicked. 0 never kicks."},
             {"max-threads", "8", "Threads for world generation and saving. 0 uses every core."},
@@ -481,8 +481,13 @@ namespace perlite {
         }
         if (key == "enable-lan-visibility")
             return boolean(lanDiscovery);
-        if (key == "view-distance")
-            return number(viewDistance, 2, 64);
+        if (key == "view-distance") {
+            if (ParseInt(v, n))
+                viewDistance = NormalizeViewDistanceLimit(n);
+            else
+                bad("0 or a whole number from 2 to 128");
+            return true;
+        }
         if (key == "tick-distance")
             return number(tickDistance, 4, 12);
         if (key == "debug-log-packets")
@@ -680,6 +685,7 @@ namespace perlite {
 
     ServerConfig ServerConfig::FirstRun() {
         ServerConfig c;
+        c.viewDistance = 12;
         c.randomSeed = true;
         c.udpPortsSet = true;
         c.udpPortBegin = c.udpPortEnd = c.port;

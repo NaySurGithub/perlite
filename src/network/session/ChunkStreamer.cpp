@@ -1,4 +1,5 @@
 #include "network/session/SessionInternal.hpp"
+#include "server/ViewDistance.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -8,11 +9,17 @@ namespace perlite {
         proto::RequestChunkRadiusPacket req;
         if (!Decode(body, req) || state == State::AwaitSettings || state == State::AwaitLogin)
             return;
-        radius = std::clamp<int32_t>(req.chunkRadius, 2, static_cast<int32_t>(server.Config().viewDistance));
+        const int oldRadius = radius;
+        radius = GrantViewDistance(req.chunkRadius, server.Config().viewDistance);
+        if (radius != oldRadius)
+            LogInfo("Chunk radius requested " + std::to_string(req.chunkRadius) + ", granted " +
+                    std::to_string(radius) + " (server maximum " +
+                    (server.Config().viewDistance == 0 ? std::string("auto") :
+                     std::to_string(server.Config().viewDistance)) + ")");
         proto::ChunkRadiusUpdatePacket reply;
         reply.chunkRadius = radius;
         Send(reply);
-        PublishCenter(true);
+        PublishCenter(radius != oldRadius);
     }
 
     void Session::SwitchDimension(int to, double x, double y, double z) {
@@ -46,19 +53,25 @@ namespace perlite {
                          static_cast<int32_t>(std::floor(posZ))};
         u.radius = static_cast<uint32_t>(radius * 16);
         Send(u);
+        const bool rounded = server.Config().loopbackOnly && connection->Local();
+        const bool shrinking = streamRadius > radius;
         for (auto it = sent.begin(); it != sent.end();) {
-            if (std::abs(it->x - center.x) > radius + 1 || std::abs(it->z - center.z) > radius + 1)
+            const int64_t dx = static_cast<int64_t>(it->x) - center.x;
+            const int64_t dz = static_cast<int64_t>(it->z) - center.z;
+            if (shrinking ? !InStreamingViewDistance(dx, dz, radius, rounded)
+                          : (dx < -radius - 1 || dx > radius + 1 || dz < -radius - 1 || dz > radius + 1))
                 it = sent.erase(it);
             else
                 ++it;
         }
+        streamOrder = BuildChunkStreamOrder(center, radius, rounded, [this](ChunkPos p) { return sent.contains(p); });
+        streamCursor = 0;
+        streamRadius = radius;
     }
 
     bool Session::WantsChunk(ChunkPos pos) const {
-        if (radius == 0 || sent.contains(pos))
-            return false;
-        const int dx = pos.x - center.x, dz = pos.z - center.z;
-        return dx * dx + dz * dz <= radius * radius;
+        return !sent.contains(pos) && InStreamingViewDistance(static_cast<int64_t>(pos.x) - center.x,
+            static_cast<int64_t>(pos.z) - center.z, radius, server.Config().loopbackOnly && connection->Local());
     }
 
     // A chunk is the same packet for every player, so it is encoded and compressed once per change
@@ -138,43 +151,38 @@ namespace perlite {
     void Session::StreamChunks() {
         if (radius == 0 || !centerSent)
             return;
-        std::vector<ChunkPos> want;
-        for (int dx = -radius; dx <= radius; dx++)
-            for (int dz = -radius; dz <= radius; dz++) {
-                const ChunkPos p{center.x + dx, center.z + dz};
-                if (WantsChunk(p))
-                    want.push_back(p);
-            }
-        std::ranges::sort(want, [this](const ChunkPos& a, const ChunkPos& b) {
-            const int da = (a.x - center.x) * (a.x - center.x) + (a.z - center.z) * (a.z - center.z);
-            const int db = (b.x - center.x) * (b.x - center.x) + (b.z - center.z) * (b.z - center.z);
-            return da < db;
-        });
         int budget = connection->Local() ? kChunksPerTick * 8
                      : state == State::Loading ? kChunksPerTick * 3
                                                : kChunksPerTick * 2;
         // Chunks go out nearest first: once a nearer chunk is still generating, farther ready chunks
         // wait (beyond one ring of slack) so the world fills in from the player outwards instead of
         // showing detached islands. Farther chunks are still requested so the workers stay busy.
-        int asked = 0, sentNow = 0;
+        int asked = 0, sentNow = 0, examined = 0;
         double sendLimit = 1e9;
-        for (const ChunkPos& pos : want) {
+        while (streamCursor < streamOrder.size() && sent.contains(streamOrder[streamCursor]))
+            ++streamCursor;
+        auto& world = server.World(dimension);
+        for (size_t i = streamCursor; i < streamOrder.size(); ++i) {
+            const ChunkPos& pos = streamOrder[i];
+            if (sent.contains(pos))
+                continue;
+            if (++examined > 256 || budget <= 0 ||
+                (sentNow > 0 && std::chrono::steady_clock::now() > server.ChunkSendDeadline()))
+                break;
             const int dx = pos.x - center.x, dz = pos.z - center.z;
             const double ring = std::sqrt(static_cast<double>(dx * dx + dz * dz));
-            auto entry = server.World(dimension).Get(pos);
+            auto entry = world.Get(pos);
             if (!entry) {
                 sendLimit = std::min(sendLimit, ring + 1.5);
                 if (++asked >= 192)
                     break;
                 continue;
             }
-            if (ring > sendLimit || budget <= 0)
+            if (ring > sendLimit)
                 continue;
-            if (sentNow > 0 && std::chrono::steady_clock::now() > server.ChunkSendDeadline()) {
-                budget = 0;
-                continue;
-            }
             SendChunk(*entry, pos);
+            if (state == State::Closed)
+                return;
             sent.insert(pos);
             budget--;
             sentNow++;
