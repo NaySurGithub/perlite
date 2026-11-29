@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
 #include <mutex>
 #include <random>
 #include <sstream>
@@ -206,15 +207,14 @@ namespace perlite {
                 queue = &q;
                 rtc::InitLogger(std::getenv("PS_RTC_LOG") ? rtc::LogLevel::Debug : rtc::LogLevel::Error);
 
-                if (!config.dataDir.empty()) {
-                    std::string note;
-                    if (identity.LoadOrCreate(config.dataDir + "/nethernet-identity.pem", note) && !note.empty())
-                        LogInfo("NetherNet identity: " + note + " (sha-256 " + identity.Fingerprint() + ")");
-                }
-                if (!identity.Valid()) {
-                    error = "nethernet: could not create the server identity key";
+                std::string identityNote;
+                const std::string identityPath = (std::filesystem::path(config.dataDir.empty() ? "." : config.dataDir) /
+                                                  "nethernet-identity.pem").string();
+                if (!identity.LoadOrCreate(identityPath, identityNote) || !identity.Valid() || !identity.NetworkId()) {
+                    error = "nethernet: " + identityNote;
                     return false;
                 }
+                LogInfo("NetherNet identity: " + identityNote + " (sha-256 " + identity.Fingerprint() + ")");
                 if (!signaling.Start(config.bindAddress, config.port,
                                      [this](const nethernet::HttpRequest& r) { return Handle(r); }, error))
                     return false;
@@ -417,8 +417,8 @@ namespace perlite {
             // ---- LAN ----
 
             void StartLan() {
-                std::random_device rd;
-                const uint64_t networkId = (static_cast<uint64_t>(rd()) << 32 | rd()) | 1;
+                const uint64_t networkId = identity.NetworkId();
+                lanNonce.clear();
                 {
                     std::mt19937_64 rng(networkId ^ static_cast<uint64_t>(
                                                          std::chrono::steady_clock::now().time_since_epoch().count()));

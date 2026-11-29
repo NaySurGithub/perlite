@@ -1,14 +1,17 @@
+#include "world/container/ContainerKind.hpp"
 #include "world/inventory/Inventory.hpp"
 
 #include <unordered_map>
 #include "world/crafting/Recipes.hpp"
-#include "protocol/NbtTree.hpp"
+#include "world/inventory/ItemNbt.hpp"
 
 #include "world/level/block/BlockCatalog.hpp"
 
 #include <algorithm>
 #include <iterator>
 #include <map>
+#include <tuple>
+#include <limits>
 #include <string>
 
 namespace perlite {
@@ -26,7 +29,11 @@ namespace perlite {
             return n.size() >= s.size() && n.compare(n.size() - s.size(), s.size(), s) == 0;
         };
         const auto has = [&](const char* s) { return n.contains(s); };
-        if (ends("_shulker_box") || n == "minecraft:shulker_box" || ends("_bed"))
+        if (ends("_shulker_box") || n == "minecraft:shulker_box")
+            return 1;
+        if (item->maxStack > 0)
+            return item->maxStack; // straw beds, unlike regular beds, stack to 16.
+        if (ends("_bed") || n == "minecraft:bed")
             return 1;
         if (!item->block) {
             if (has("_sword") || has("_pickaxe") || has("_axe") || has("_shovel") || has("_hoe") ||
@@ -103,29 +110,52 @@ namespace perlite {
         case Container::Cursor:
             return &cursor;
         case Container::CreativeOutput:
+        case Container::CraftingOutput:
+        case Container::SmithingTableResult:
+        case Container::StonecutterResult:
+        case Container::AnvilResult:
+        case Container::GrindstoneResult:
+        case Container::LoomResult:
+        case Container::CartographyResult:
             return &output;
         case Container::CraftingInput:
+            return (containerKind == -1 && slot >= 28 && slot <= 31) || (containerKind == 5 && slot >= 32 && slot <= 40)
+                ? &craft[static_cast<size_t>(slot)] : nullptr;
         case Container::StonecutterInput:
+            return containerKind == 6 && slot >= 0 && slot < static_cast<int>(craft.size()) ? &craft[static_cast<size_t>(slot)] : nullptr;
         case Container::SmithingTableInput:
+            return containerKind == 7 && slot == 51 ? &craft[51] : nullptr;
         case Container::SmithingTableMaterial:
+            return containerKind == 7 && slot == 52 ? &craft[52] : nullptr;
         case Container::SmithingTableTemplate:
+            return containerKind == 7 && slot == 53 ? &craft[53] : nullptr;
         case Container::AnvilInput:
+            return containerKind == 11 && slot == 1 ? &craft[1] : nullptr;
         case Container::AnvilMaterial:
+            return containerKind == 11 && slot == 2 ? &craft[2] : nullptr;
         case Container::GrindstoneInput:
+            return containerKind == 8 && slot == 16 ? &craft[16] : nullptr;
         case Container::GrindstoneAdditional:
+            return containerKind == 8 && slot == 17 ? &craft[17] : nullptr;
         case Container::LoomInput:
+            return containerKind == 9 && slot == 9 ? &craft[9] : nullptr;
         case Container::LoomDye:
+            return containerKind == 9 && slot == 10 ? &craft[10] : nullptr;
         case Container::LoomMaterial:
+            return containerKind == 9 && slot == 11 ? &craft[11] : nullptr;
         case Container::CartographyInput:
         case Container::CartographyAdditional:
+            return containerKind == 10 && slot >= 0 && slot < static_cast<int>(craft.size()) ? &craft[static_cast<size_t>(slot)] : nullptr;
         case Container::EnchantingInput:
+            return containerKind == 12 && slot == 14 ? &craft[14] : nullptr;
         case Container::EnchantingLapis:
+            return containerKind == 12 && slot == 15 ? &craft[15] : nullptr;
         case Container::BeaconPayment:
-            return slot >= 0 && slot < static_cast<int>(craft.size()) ? &craft[static_cast<size_t>(slot)] : nullptr;
+            return nullptr;
         case Container::Container:
         case Container::Barrel:
         case Container::Shulker:
-            return containerKind >= 0 && containerKind < 2 && slot >= 0 && slot < static_cast<int>(container.size())
+            return container::GeneralStorage(containerKind) && slot >= 0 && slot < static_cast<int>(container.size())
                        ? &container[static_cast<size_t>(slot)]
                        : nullptr;
         case Container::BrewingInput:
@@ -156,43 +186,45 @@ namespace perlite {
     }
 
     int PlayerInventory::Give(int16_t networkId, int count) {
-        const int limit = MaxStack(networkId);
-        for (ItemStack& s : main) {
-            if (count <= 0)
+        if (networkId == 0 || count <= 0)
+            return std::max(0, count);
+        ItemStack stack;
+        stack.networkId = networkId;
+        int remaining = count;
+        while (remaining > 0) {
+            stack.count = static_cast<uint16_t>(std::min(remaining, 65535));
+            const int left = Give(stack);
+            remaining -= stack.count - left;
+            if (left != 0)
                 break;
-            if (!s.Empty() && s.networkId == networkId && s.count < limit) {
-                const int add = std::min<int>(count, limit - s.count);
-                s.count = static_cast<uint16_t>(s.count + add);
-                s.stackId = NewStackId();
-                count -= add;
-            }
         }
-        for (ItemStack& s : main) {
-            if (count <= 0)
-                break;
-            if (s.Empty()) {
-                const int add = std::min(count, limit);
-                s = MakeStack(networkId, add);
-                count -= add;
-            }
-        }
-        return count;
+        return remaining;
     }
 
     int PlayerInventory::Give(const ItemStack& stack) {
         if (stack.Empty())
             return 0;
-        if (stack.damage == 0 && stack.enchants.empty())
-            return Give(stack.networkId, stack.count);
         int left = stack.count;
+        const int limit = MaxStack(stack.networkId);
+        for (ItemStack& s : main) {
+            if (left <= 0)
+                break;
+            if (!s.Empty() && s.Same(stack) && s.count < limit) {
+                const int add = std::min<int>(left, limit - s.count);
+                s.count = static_cast<uint16_t>(s.count + add);
+                s.stackId = NewStackId();
+                left -= add;
+            }
+        }
         for (ItemStack& s : main) {
             if (left <= 0)
                 break;
             if (s.Empty()) {
-                s = MakeStack(stack.networkId, 1);
-                s.damage = stack.damage;
-                s.enchants = stack.enchants;
-                left--;
+                s = stack;
+                const int add = std::min(left, limit);
+                s.count = static_cast<uint16_t>(add);
+                s.stackId = NewStackId();
+                left -= add;
             }
         }
         return left;
@@ -200,7 +232,7 @@ namespace perlite {
 
     bool PlayerInventory::TakeHeld(int count) {
         ItemStack& s = HeldRef();
-        if (s.Empty() || s.count < count)
+        if (count <= 0 || s.Empty() || s.count < count)
             return false;
         s.count = static_cast<uint16_t>(s.count - count);
         if (s.count == 0)
@@ -243,46 +275,8 @@ namespace perlite {
         if (const CatalogItem* item = BlockCatalog::Instance().ItemById(stack.networkId); item && item->block)
             out.blockRuntimeId = static_cast<uint32_t>(item->blockHash);
         out.metadata = stack.meta;
-        if (stack.damage > 0 || !stack.enchants.empty() || !stack.name.empty() || stack.repairCost > 0 || !stack.patterns.empty() ||
-            !stack.trimPattern.empty()) {
-            nbt::Value tag = nbt::Value::Make(nbt::Compound);
-            if (stack.damage > 0)
-                tag.SetInt("Damage", stack.damage);
-            if (!stack.enchants.empty()) {
-                nbt::Value ench = nbt::Value::Make(nbt::List);
-                ench.listType = nbt::Compound;
-                for (const auto& [id, level] : stack.enchants) {
-                    nbt::Value e = nbt::Value::Make(nbt::Compound);
-                    e.SetShort("id", id);
-                    e.SetShort("lvl", level);
-                    ench.list.push_back(std::move(e));
-                }
-                tag.Set("ench", std::move(ench));
-            }
-            if (!stack.name.empty()) {
-                nbt::Value display = nbt::Value::Make(nbt::Compound);
-                display.SetString("Name", stack.name);
-                tag.Set("display", std::move(display));
-            }
-            if (stack.repairCost > 0)
-                tag.SetInt("RepairCost", stack.repairCost);
-            if (!stack.patterns.empty()) {
-                nbt::Value list = nbt::Value::Make(nbt::List);
-                list.listType = nbt::Compound;
-                for (const auto& [code, color] : stack.patterns) {
-                    nbt::Value e = nbt::Value::Make(nbt::Compound);
-                    e.SetString("Pattern", code);
-                    e.SetInt("Color", color);
-                    list.list.push_back(std::move(e));
-                }
-                tag.Set("Patterns", std::move(list));
-            }
-            if (!stack.trimPattern.empty()) {
-                nbt::Value trim = nbt::Value::Make(nbt::Compound);
-                trim.SetString("Material", stack.trimMaterial);
-                trim.SetString("Pattern", stack.trimPattern);
-                tag.Set("Trim", std::move(trim));
-            }
+        nbt::Value tag = ItemTag(stack);
+        if (!tag.compound.empty()) {
             std::vector<uint8_t> nbt;
             nbt::Write(tag, nbt::Encoding::LittleEndian, nbt);
             const auto fill = [&](auto& extra) {
@@ -321,6 +315,8 @@ namespace perlite {
         const CatalogItem* item = BlockCatalog::Instance().ItemById(networkId);
         if (!item || item->block)
             return 0;
+        if (item->maxDurability >= 0)
+            return item->maxDurability;
         std::string n = item->name;
         if (n.starts_with("minecraft:"))
             n.erase(0, 10);
@@ -437,9 +433,9 @@ namespace perlite {
                     return false;
                 dst.count = static_cast<uint16_t>(dst.count + count);
             } else {
-                dst.networkId = src.networkId;
-                dst.damage = src.damage;
-                dst.enchants = src.enchants;
+                if (count > MaxStack(src.networkId))
+                    return false;
+                dst = src;
                 dst.count = static_cast<uint16_t>(count);
             }
             src.count = static_cast<uint16_t>(src.count - count);
@@ -456,11 +452,41 @@ namespace perlite {
         std::vector<std::pair<Container, int>> touched;
         const CraftRecipe* crafted = nullptr;
         int craftTimes = 0;
-        std::vector<std::string> consumed;
+        bool produced = false, autoCraft = false, stationRecipe = false;
+        std::array<ItemStack, 54> craftAtRecipe{};
+        struct Used { Container type; int slot; ItemStack item; int count; };
+        std::vector<Used> consumed;
+        std::vector<Used> expected;
+        const auto itemName = [](const ItemStack& stack) {
+            const auto* item = BlockCatalog::Instance().ItemById(stack.networkId);
+            return item ? item->name : std::string();
+        };
+        const auto matches = [&](const RecipeIngredient& in, const ItemStack& item) {
+            return !item.Empty() && Recipes::Matches(in, itemName(item), item.meta);
+        };
+        const auto outputContainer = [](Container type) {
+            return type == Container::CreativeOutput || type == Container::CraftingOutput || type == Container::SmithingTableResult ||
+                type == Container::StonecutterResult || type == Container::AnvilResult || type == Container::GrindstoneResult ||
+                type == Container::LoomResult || type == Container::CartographyResult;
+        };
+        const auto canProduce = [&]() {
+            if (produced) return false;
+            produced = true;
+            return true;
+        };
+        const auto require = [&](Container type, int slot, int count) {
+            if (count == 0) return true;
+            ItemStack* item = work.Resolve(type, slot);
+            if (!item || item->Empty() || count > item->count) return false;
+            expected.push_back({type, slot, *item, count});
+            return true;
+        };
+        work.output = {};
+        if (request.actions.size() > 1024) return result;
 
         const auto note = [&](const proto::StackRequestSlotInfo& info) {
             const auto key = std::make_pair(info.slotType.containerId, static_cast<int>(info.slot));
-            if (info.slotType.containerId != Container::CreativeOutput &&
+            if (!outputContainer(info.slotType.containerId) &&
                 std::ranges::find(touched, key) == touched.end())
                 touched.push_back(key);
         };
@@ -473,7 +499,7 @@ namespace perlite {
                 ItemStack* dst = work.Resolve(a.destination.slotType.containerId, a.destination.slot);
                 if (!src || !dst || src == dst || !StackIdMatches(*src, a.source.stackId))
                     return result;
-                if (a.destination.slotType.containerId == Container::FurnaceOutput)
+                if (a.destination.slotType.containerId == Container::FurnaceOutput || outputContainer(a.destination.slotType.containerId))
                     return result;
                 if (a.destination.slotType.containerId == Container::Armor &&
                     (ArmorSlotFor(src->networkId) != static_cast<int>(a.destination.slot) || a.count != 1 ||
@@ -491,6 +517,9 @@ namespace perlite {
                 if (!src || !dst || src == dst || !StackIdMatches(*src, a.source.stackId) ||
                     !StackIdMatches(*dst, a.destination.stackId))
                     return result;
+                if (outputContainer(a.destination.slotType.containerId) || outputContainer(a.source.slotType.containerId) ||
+                    a.destination.slotType.containerId == Container::FurnaceOutput || a.source.slotType.containerId == Container::FurnaceOutput)
+                    return result;
                 const auto fits = [](const ItemStack& s, int slot) {
                     return s.Empty() || (ArmorSlotFor(s.networkId) == slot && s.count == 1);
                 };
@@ -505,6 +534,7 @@ namespace perlite {
             }
             case Action::Drop:
             case Action::Destroy: {
+                if (a.typeId == Action::Destroy && !creative) return result;
                 ItemStack* src = work.Resolve(a.source.slotType.containerId, a.source.slot);
                 if (!src || !StackIdMatches(*src, a.source.stackId) || src->Empty() || src->count < a.count ||
                     a.count == 0)
@@ -521,7 +551,7 @@ namespace perlite {
                 break;
             }
             case Action::CraftCreative: {
-                if (!creative)
+                if (!creative || !canProduce())
                     return result;
                 const CatalogItem* item = BlockCatalog::Instance().CreativeEntry(a.itemId);
                 if (!item)
@@ -531,6 +561,8 @@ namespace perlite {
             }
             case Action::CraftRecipe:
             case Action::CraftRecipeAuto: {
+                if (!canProduce()) return result;
+                autoCraft = a.typeId == Action::CraftRecipeAuto;
                 if (work.containerKind == 12) {
                     // The enchanting table: the offer the player picked.
                     const PlayerInventory::EnchantOffer* offer = nullptr;
@@ -541,9 +573,13 @@ namespace perlite {
                             index = static_cast<int>(k);
                         }
                     ItemStack& item = work.craft[14];
-                    if (!offer || item.Empty() || (!creative && work.levels < offer->cost))
-                        return result;
+                    if (!offer || item.Empty() || (!creative && work.levels < offer->cost) ||
+                        !require(Container::EnchantingInput, 14, 1)) return result;
+                    if (!creative && (itemName(work.craft[15]) != "minecraft:lapis_lazuli" ||
+                        !require(Container::EnchantingLapis, 15, index + 1))) return result;
+                    stationRecipe = true;
                     ItemStack out = item;
+                    out.count = 1;
                     out.stackId = work.NewStackId();
                     out.enchants = offer->enchants;
                     if (const CatalogItem* c = BlockCatalog::Instance().ItemById(item.networkId); c && c->name == "minecraft:book")
@@ -555,57 +591,77 @@ namespace perlite {
                     break;
                 }
                 crafted = Recipes::Instance().ByNetId(a.recipeNetworkId);
-                if (!crafted)
-                    return result;
-                if (crafted->trim) {
-                    // An armour trim: the base keeps everything and gains the trim.
+                if (!crafted) return result;
+                const int kind = work.containerKind;
+                if ((crafted->block == "crafting_table" && kind != -1 && kind != 5) ||
+                    (crafted->block == "smithing_table" && kind != 7) ||
+                    (crafted->block == "stonecutter" && kind != 6) ||
+                    (crafted->block == "cartography_table" && kind != 10)) return result;
+                if (crafted->block == "crafting_table" && kind == -1 &&
+                    (crafted->shaped ? (crafted->width > 2 || crafted->height > 2) : crafted->input.size() > 4)) return result;
+                craftTimes = std::max<int>(1, a.timesCrafted);
+                if (craftTimes > 64) return result;
+                craftAtRecipe = work.craft;
+                if (crafted->smithing) {
+                    if (craftTimes != 1 || crafted->input.size() != 3) return result;
                     const ItemStack& base = work.craft[51];
-                    const CatalogItem* tmpl = BlockCatalog::Instance().ItemById(work.craft[53].networkId);
-                    const CatalogItem* material = BlockCatalog::Instance().ItemById(work.craft[52].networkId);
-                    std::string pattern, materialId;
-                    if (base.Empty() || !tmpl || !material || !TrimOf(tmpl->name, material->name, pattern, materialId))
-                        return result;
+                    const ItemStack& material = work.craft[52];
+                    const ItemStack& tmpl = work.craft[53];
+                    if (!matches(crafted->input[0], tmpl) || !matches(crafted->input[1], base) || !matches(crafted->input[2], material) ||
+                        !require(Container::SmithingTableTemplate, 53, 1) || !require(Container::SmithingTableInput, 51, 1) ||
+                        !require(Container::SmithingTableMaterial, 52, 1)) return result;
+                    stationRecipe = true;
                     work.output = base;
                     work.output.count = 1;
                     work.output.stackId = work.NewStackId();
-                    work.output.trimPattern = pattern;
-                    work.output.trimMaterial = materialId;
-                    crafted = nullptr;
-                    break;
-                }
-                craftTimes = std::max<int>(1, a.timesCrafted);
-                work.output = work.MakeStack(crafted->outputId, crafted->outputCount * craftTimes);
-                if (crafted->smithing && !work.craft[51].Empty()) {
-                    // The upgraded item keeps the base's wear and enchantments.
-                    work.output.damage = work.craft[51].damage;
-                    work.output.enchants = work.craft[51].enchants;
+                    if (crafted->trim) {
+                        std::string pattern, materialId;
+                        if (!TrimOf(itemName(tmpl), itemName(material), pattern, materialId) ||
+                            (base.trimPattern == pattern && base.trimMaterial == materialId)) return result;
+                        work.output.trimPattern = pattern;
+                        work.output.trimMaterial = materialId;
+                    } else {
+                        work.output.networkId = crafted->outputId;
+                    }
+                } else {
+                    const int total = crafted->outputCount * craftTimes;
+                    if (total <= 0 || total > 65535) return result;
+                    work.output = work.MakeStack(crafted->outputId, total);
+                    work.output.meta = static_cast<uint16_t>(crafted->outputData);
                 }
                 break;
             }
             case Action::CraftGrindstoneRequest: {
-                // The grindstone takes the enchantments off (curses stay) and joins two of the same item.
+                if (work.containerKind != 8 || !canProduce()) return result;
                 const ItemStack& a1 = work.craft[16];
                 const ItemStack& a2 = work.craft[17];
                 const ItemStack& from = a1.Empty() ? a2 : a1;
-                if (from.Empty())
-                    return result;
-                work.output = work.MakeStack(from.networkId, 1);
-                work.output.damage = from.damage;
-                work.output.meta = from.meta;
-                if (const CatalogItem* c = BlockCatalog::Instance().ItemById(from.networkId); c && c->name == "minecraft:enchanted_book")
-                    if (const CatalogItem* book = BlockCatalog::Instance().ItemByName("minecraft:book"))
-                        work.output.networkId = book->networkId;
-                if (!a1.Empty() && !a2.Empty() && a1.networkId == a2.networkId)
-                    work.output.damage = static_cast<uint16_t>(std::max(0, static_cast<int>(a1.damage) + static_cast<int>(a2.damage) - 1000));
-                for (const auto& e : from.enchants)
-                    if (e.first == 27 || e.first == 28) // binding, vanishing
-                        work.output.enchants.push_back(e);
+                if (from.Empty() || (!a1.Empty() && !a2.Empty() && a1.networkId != a2.networkId)) return result;
+                if ((!a1.Empty() && !require(Container::GrindstoneInput, 16, 1)) ||
+                    (!a2.Empty() && !require(Container::GrindstoneAdditional, 17, 1))) return result;
+                stationRecipe = true;
+                work.output = from;
+                work.output.count = 1;
+                work.output.stackId = work.NewStackId();
+                work.output.repairCost = 0;
+                work.output.enchants.clear();
+                const int max = MaxDurability(from.networkId);
+                if (!a1.Empty() && !a2.Empty()) {
+                    if (max <= 0) return result;
+                    work.output.damage = static_cast<uint16_t>(std::max(0, static_cast<int>(a1.damage) + static_cast<int>(a2.damage) - max - max / 20));
+                }
+                for (const ItemStack* source : {&a1, &a2})
+                    for (const auto& e : source->enchants)
+                        if ((e.first == 27 || e.first == 28) && work.output.Enchant(e.first) == 0) work.output.enchants.push_back(e);
+                if (itemName(from) == "minecraft:enchanted_book" && work.output.enchants.empty())
+                    if (const auto* book = BlockCatalog::Instance().ItemByName("minecraft:book")) work.output.networkId = book->networkId;
                 break;
             }
             case Action::CraftLoomRequest: {
+                if (work.containerKind != 9 || !canProduce()) return result;
                 const ItemStack& banner = work.craft[9];
                 const CatalogItem* dye = BlockCatalog::Instance().ItemById(work.craft[10].networkId);
-                if (banner.Empty() || !dye || a.pattern.empty() || banner.patterns.size() >= 6)
+                if (banner.Empty() || (itemName(banner) != "minecraft:banner" && !itemName(banner).ends_with("_banner")) || !dye || a.pattern.empty() || a.pattern.size() > 64 || banner.patterns.size() >= 6)
                     return result;
                 // Banner pattern colours, as Bedrock numbers dyes.
                 static const char* const kDyes[] = {"black", "red", "green", "brown", "blue", "purple", "cyan", "light_gray",
@@ -616,8 +672,8 @@ namespace perlite {
                         (k == 0 && dye->name == "minecraft:ink_sac") || (k == 3 && dye->name == "minecraft:cocoa_beans") ||
                         (k == 4 && dye->name == "minecraft:lapis_lazuli") || (k == 15 && dye->name == "minecraft:bone_meal"))
                         color = k;
-                if (color < 0)
-                    return result;
+                if (color < 0 || !require(Container::LoomInput, 9, 1) || !require(Container::LoomDye, 10, 1)) return result;
+                stationRecipe = true;
                 work.output = banner;
                 work.output.count = 1;
                 work.output.stackId = work.NewStackId();
@@ -626,11 +682,9 @@ namespace perlite {
             }
             case Action::Consume: {
                 ItemStack* src = work.Resolve(a.source.slotType.containerId, a.source.slot);
-                if (!src || src->Empty() || src->count < a.count || a.count == 0)
-                    return result;
-                const CatalogItem* item = BlockCatalog::Instance().ItemById(src->networkId);
-                for (int k = 0; k < a.count; k++)
-                    consumed.push_back(item ? item->name : std::string());
+                if (!src || src->Empty() || src->count < a.count || a.count == 0 ||
+                    !StackIdMatches(*src, a.source.stackId) || outputContainer(a.source.slotType.containerId)) return result;
+                consumed.push_back({a.source.slotType.containerId, a.source.slot, *src, a.count});
                 src->count = static_cast<uint16_t>(src->count - a.count);
                 if (src->count == 0)
                     *src = ItemStack{};
@@ -638,14 +692,17 @@ namespace perlite {
                 break;
             }
             case Action::Optional: {
+                if (work.containerKind != 11 || !canProduce()) return result;
                 // The anvil: merging, repairing and renaming, for the game's level cost.
                 std::string rename;
                 if (a.filteredStringIndex >= 0 && static_cast<size_t>(a.filteredStringIndex) < request.customNames.size())
                     rename = request.customNames[static_cast<size_t>(a.filteredStringIndex)];
                 int cost = 0, materialUsed = 0;
                 ItemStack out = AnvilResult(work.craft[1], work.craft[2], rename, cost, materialUsed);
-                if (out.Empty() || (!creative && (cost >= 40 || work.levels < cost)))
-                    return result;
+                if (out.Empty() || (!creative && (cost >= 40 || work.levels < cost)) ||
+                    !require(Container::AnvilInput, 1, 1) || !require(Container::AnvilMaterial, 2, materialUsed)) return result;
+                stationRecipe = true;
+                out.count = 1;
                 out.stackId = work.NewStackId();
                 work.output = out;
                 result.levelsSpent = creative ? 0 : cost;
@@ -658,23 +715,107 @@ namespace perlite {
                 return result;
             }
         }
-        if (crafted) {
-            std::vector<std::string> need;
-            for (int t = 0; t < craftTimes; t++)
-                for (const auto& in : crafted->input)
-                    if (!in.item.empty())
-                        need.push_back(in.item);
-            if (need.size() != consumed.size())
-                return result;
-            std::vector<bool> used(consumed.size(), false);
-            for (const std::string& n : need) {
-                bool found = false;
-                for (size_t k = 0; k < consumed.size() && !found; k++)
-                    if (!used[k] && Recipes::Matches(n, consumed[k]))
-                        used[k] = found = true;
-                if (!found)
-                    return result;
+        // A station may only consume its own actual inputs, never arbitrary inventory items.
+        // Inputs and the output transfer are committed together, so failed validation cannot duplicate or destroy anything.
+        if (stationRecipe) {
+            for (const Used& want : expected) {
+                int total = 0;
+                for (const Used& got : consumed)
+                    if (got.type == want.type && got.slot == want.slot && got.item.Same(want.item)) total += got.count;
+                if (total != want.count) return result;
             }
+            for (const Used& got : consumed)
+                if (std::ranges::none_of(expected, [&](const Used& want) { return got.type == want.type && got.slot == want.slot && got.item.Same(want.item); })) return result;
+        } else if (crafted) {
+            const int gridSize = work.containerKind == 5 ? 3 : 2;
+            const int gridStart = work.containerKind == 5 ? 32 : 28;
+            const auto inGrid = [&](const Used& u) { return u.type == Container::CraftingInput && u.slot >= gridStart && u.slot < gridStart + gridSize * gridSize; };
+            const auto inInventory = [](const Used& u) {
+                return u.type == Container::HotbarAndInventory || u.type == Container::Hotbar || u.type == Container::Inventory;
+            };
+            for (const Used& got : consumed) {
+                if (crafted->block == "stonecutter" && got.type != Container::StonecutterInput) return result;
+                if (crafted->block == "cartography_table" && got.type != Container::CartographyInput && got.type != Container::CartographyAdditional) return result;
+                if (crafted->block == "crafting_table" && !inGrid(got) && !(autoCraft && inInventory(got))) return result;
+            }
+            if (crafted->shaped && !autoCraft && crafted->block == "crafting_table") {
+                // A manual recipe must occupy its actual shape in the grid (including mirrored patterns).
+                bool matched = false;
+                for (int oy = 0; oy <= gridSize - crafted->height && !matched; ++oy)
+                    for (int ox = 0; ox <= gridSize - crafted->width && !matched; ++ox)
+                        for (int mirror = 0; mirror < 2 && !matched; ++mirror) {
+                            bool ok = true;
+                            for (int y = 0; y < gridSize && ok; ++y) for (int x = 0; x < gridSize && ok; ++x) {
+                                const int slot = gridStart + y * gridSize + x;
+                                const RecipeIngredient* want = nullptr;
+                                if (x >= ox && x < ox + crafted->width && y >= oy && y < oy + crafted->height) {
+                                    const int rx = mirror ? crafted->width - 1 - (x - ox) : x - ox;
+                                    const auto& i = crafted->input[static_cast<size_t>((y - oy) * crafted->width + rx)];
+                                    if (!i.item.empty()) want = &i;
+                                }
+                                int total = 0;
+                                for (const Used& got : consumed) if (got.slot == slot) {
+                                    if (!want || !matches(*want, got.item)) { ok = false; break; }
+                                    total += got.count;
+                                }
+                                if (want) ok = ok && matches(*want, craftAtRecipe[slot]) && total == want->count * craftTimes;
+                                else ok = ok && craftAtRecipe[slot].Empty() && total == 0;
+                            }
+                            matched = ok;
+                        }
+                if (!matched) return result;
+            } else {
+                // Match exact ingredients before tags (avoids a broad tag stealing a required exact item).
+                // At most nine ingredient groups; a small max-flow deals with overlapping tags and counts.
+                std::vector<const RecipeIngredient*> need;
+                int totalNeed = 0, totalGot = 0;
+                for (const auto& in : crafted->input) if (!in.item.empty()) { need.push_back(&in); totalNeed += in.count * craftTimes; }
+                for (const auto& got : consumed) totalGot += got.count;
+                if (totalNeed != totalGot || totalNeed > 4096) return result;
+                const int n = static_cast<int>(need.size());
+                // Combine consumed actions with the same item to bound the graph.
+                std::vector<Used> groups;
+                for (const auto& got : consumed) {
+                    auto it = std::ranges::find_if(groups, [&](const Used& v) { return v.item.Same(got.item); });
+                    if (it == groups.end()) groups.push_back(got); else it->count += got.count;
+                }
+                if (groups.size() > 128) return result;
+                const int g = static_cast<int>(groups.size()), sink = n + g + 1, nodes = sink + 1;
+                std::vector<std::vector<int>> cap(nodes, std::vector<int>(nodes));
+                for (int i = 0; i < n; ++i) {
+                    cap[0][i+1] = need[i]->count * craftTimes;
+                    for (int j = 0; j < g; ++j) if (matches(*need[i], groups[j].item)) cap[i+1][n+j+1] = totalNeed;
+                }
+                for (int j = 0; j < g; ++j) cap[n+j+1][sink] = groups[j].count;
+                int flow = 0;
+                while (flow < totalNeed) {
+                    std::vector<int> parent(nodes, -1), queue{0}; parent[0] = 0;
+                    for (size_t i=0; i<queue.size() && parent[sink]<0; ++i)
+                        for (int v=1; v<nodes; ++v) if (parent[v]<0 && cap[queue[i]][v]>0) { parent[v]=queue[i]; queue.push_back(v); }
+                    if (parent[sink] < 0) return result;
+                    int amount = totalNeed - flow;
+                    for (int v=sink; v!=0; v=parent[v]) amount=std::min(amount,cap[parent[v]][v]);
+                    for (int v=sink; v!=0; v=parent[v]) { cap[parent[v]][v]-=amount; cap[v][parent[v]]+=amount; }
+                    flow+=amount;
+                }
+            }
+        } else if (!consumed.empty()) return result;
+        if (produced && (crafted || stationRecipe) && !work.output.Empty()) return result;
+        if (crafted && !crafted->byproducts.empty()) {
+            const auto before = work.main;
+            for (const auto& by : crafted->byproducts) {
+                ItemStack stack;
+                stack.networkId = by.itemId; stack.meta = static_cast<uint16_t>(by.metadata);
+                stack.count = static_cast<uint16_t>(by.count * craftTimes);
+                int left = work.Give(stack);
+                if (left > 0) { stack.count = static_cast<uint16_t>(left); result.dropped.push_back(stack); }
+            }
+            for (int i = 0; i < PlayerInventory::kMainSlots; ++i)
+                if (!work.main[i].Same(before[i]) || work.main[i].count != before[i].count) {
+                    const auto key = std::make_pair(Container::HotbarAndInventory, i);
+                    if (std::ranges::find(touched, key) == touched.end()) touched.push_back(key);
+                }
+            result.inventoryRefresh = true;
         }
         work.output = ItemStack{};
         for (const auto& [type, slot] : touched)
@@ -712,6 +853,9 @@ namespace perlite {
             slotEntry.hotbarSlot = static_cast<uint8_t>(slot);
             slotEntry.count = s->Empty() ? 0 : static_cast<uint8_t>(std::min<int>(s->count, 255));
             slotEntry.itemStackId = s->Empty() ? 0 : s->stackId;
+            slotEntry.customName = s->name;
+            slotEntry.filteredCustomName = s->name;
+            slotEntry.durabilityCorrection = s->damage;
             it->slots.push_back(std::move(slotEntry));
         }
         entry.containers = std::move(containers);

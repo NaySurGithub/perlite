@@ -36,6 +36,7 @@ namespace perlite {
         int gameType = 0;
         int difficulty = 1;
         int generator = 1;
+        std::string perliteGenerator; // explicit backend, not the Bedrock Generator enum
         bool commandsEnabled = true;
         bool hardcore = false;
         std::string flatLayers; // "minecraft:bedrock*1,minecraft:dirt*2,..." bottom up; empty when not flat

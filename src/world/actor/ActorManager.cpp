@@ -291,7 +291,7 @@ namespace perlite {
             to.HideItem(m.id);
     }
 
-    Session* ActorManager::Nearest(const Mob& m, double range, bool survivalOnly) {
+    Session* ActorManager::Nearest(const Mob& m, double range, bool survivalOnly, bool requireVisible) {
         Session* best = nullptr;
         double bestD = range * range;
         for (Session* s : server.PlayersIn(dimension)) {
@@ -299,7 +299,7 @@ namespace perlite {
                 continue;
             const double dx = s->X() - m.x, dy = (s->Y() - 1.62) - m.y, dz = s->Z() - m.z;
             const double d = dx * dx + dy * dy + dz * dz;
-            if (d < bestD) {
+            if (d < bestD && (!requireVisible || CanSee(m,s->X(),s->Y(),s->Z()))) {
                 bestD = d;
                 best = s;
             }
@@ -337,6 +337,7 @@ namespace perlite {
     void ActorManager::Tick() {
         effectsThisTick = 0;
         fuseSoundsThisTick = 0;
+        navigationBudget = 8;
         tickPlayers = server.PlayersIn(dimension);
         ticking = true;
         RebuildGrid();

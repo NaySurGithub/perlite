@@ -1,7 +1,8 @@
 #include "server/Config.hpp"
 #include "test_util.hpp"
 #include "world/level/block/BlockCatalog.hpp"
-#include "world/level/levelgen/vanilla/VanillaTerrain.hpp"
+#include "world/level/levelgen/vanilla/VanillaSurface.hpp"
+#include "world/level/levelgen/vanilla/BiomeData.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -118,83 +119,6 @@ static void TestLayers() {
     CHECK(VanillaSurface::TopOf(std::vector<float>(kHeight, -1.0f).data()) == -1);
 }
 
-static void TestWorld() {
-    ServerConfig config;
-    config.seed = 4242;
-    std::string error;
-    auto backend = VanillaCpuBackend::Create(config, error);
-    CHECK(backend != nullptr);
-    if (!backend)
-        return;
-    std::map<int, int> columns;
-    std::vector<float> density(static_cast<size_t>(16 * 16 * kHeight));
-    int noGround = 0;
-
-    for (int cx = -3200; cx <= 3200; cx += 1600)
-        for (int cz = -3200; cz <= 3200; cz += 1600) {
-            DfCacheScope cache;
-            for (int x = 0; x < 16; x++)
-                for (int z = 0; z < 16; z++)
-                    for (int y = 0; y < kHeight; y++)
-                        density[static_cast<size_t>((x * 16 + z) * kHeight + y)] =
-                            backend->Density(cx * 16 + x, kMinY + y, cz * 16 + z);
-            std::array<uint8_t, 256> biomes;
-            backend->BiomesOf(density.data(), cx, cz, biomes.data());
-            for (int i = 0; i < 256; i++) {
-                columns[biomes[static_cast<size_t>(i)]]++;
-                if (VanillaSurface::TopOf(density.data() + static_cast<size_t>(i) * kHeight) < 0)
-                    noGround++;
-            }
-        }
-    std::printf("25 far-apart chunks: %zu different biomes, e.g.", columns.size());
-    int shown = 0;
-    for (const auto& [b, n] : columns)
-        if (shown++ < 8)
-            std::printf(" %s(%d)", kBiomes[b].java, n);
-    std::printf("\n");
-    CHECK(columns.size() >= 4);
-    CHECK(noGround == 0);
-}
-
-static void TestLocate() {
-    ServerConfig config;
-    config.seed = 4242;
-    std::string error;
-    auto backend = VanillaCpuBackend::Create(config, error);
-    CHECK(backend != nullptr);
-    if (!backend)
-        return;
-    std::atomic<bool> never{false};
-    CHECK(backend->HasBiomes());
-
-    int found = 0;
-    for (const char* name :
-         {"ocean", "plains", "forest", "desert", "taiga", "swamp", "savanna", "river", "beach"}) {
-        const int biome = IndexOf(name);
-        CHECK(biome >= 0);
-        int x = 0, y = 0, z = 0;
-        const auto began = std::chrono::steady_clock::now();
-        const bool ok = backend->LocateBiome(biome, 100, -200, 3200, never, x, y, z);
-        const double ms =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
-        if (!ok) {
-            std::printf("locate %s: none within 3200 blocks (%.0f ms)\n", name, ms);
-            continue;
-        }
-        found++;
-        const int actual = backend->ColumnBiome(x, z);
-        std::printf("locate %s: [%d, %d, %d], %.0f blocks away, column biome %s (%.0f ms)\n", name, x, y, z,
-                    std::hypot(static_cast<double>(x - 100), static_cast<double>(z + 200)),
-                    kBiomes[actual].java, ms);
-        CHECK(actual == biome);
-    }
-    CHECK(found >= 5);
-
-    std::atomic<bool> stop{true};
-    int x = 0, y = 0, z = 0;
-    CHECK(!backend->LocateBiome(IndexOf("desert"), 0, 0, 6400, stop, x, y, z));
-    CHECK(!backend->LocateBiome(-1, 0, 0, 100, never, x, y, z));
-}
 
 int main(int argc, char** argv) {
     BlockCatalog::Instance().LoadBuiltin();
@@ -203,8 +127,6 @@ int main(int argc, char** argv) {
     TestLayers();
     if (argc > 1)
         TestLookup(argv[1]);
-    TestWorld();
-    TestLocate();
     if (g_failed) {
         std::printf("vanilla_biome_test: %d failed\n", g_failed);
         return 1;

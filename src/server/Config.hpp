@@ -27,6 +27,9 @@ namespace perlite {
         // Where the vanilla behavior pack (kept from the Bedrock Dedicated Server download) lives; empty
         // = the data folder. A host with many worlds (Perlin's singleplayer) shares one copy.
         std::string vanillaPackDir;
+        // Runtime only: use the same behavior-pack snapshot for every subsystem.
+        std::string resolvedVanillaPack;
+        bool vanillaPackResolved = false;
         bool xboxAuth = false;
         std::vector<std::string> authRootKeys;
         std::string pluginDir;
@@ -48,7 +51,7 @@ namespace perlite {
         bool iceUdpMux = true;
         std::string iceBindAddress;
 
-        std::string generator = "vanilla";
+        std::string generator = "bedrock";
         std::vector<FlatLayer> flatLayers = {
             {"minecraft:bedrock", 1}, {"minecraft:dirt", 2}, {"minecraft:grass_block", 1}};
         std::string terrainBackend = "auto";

@@ -42,7 +42,7 @@ namespace perlite {
 
         std::shared_ptr<ChunkEntry> Get(ChunkPos pos);
         // Like Get, but the request is kept even when no player is near the chunk (portal trips).
-        std::shared_ptr<ChunkEntry> Request(ChunkPos pos);
+        std::shared_ptr<ChunkEntry> Request(ChunkPos pos, bool urgent = false);
         std::shared_ptr<ChunkEntry> Peek(ChunkPos pos) const;
         std::shared_ptr<ChunkEntry> Load(ChunkPos pos);
 
@@ -109,6 +109,7 @@ namespace perlite {
         std::vector<Viewer> viewers;
         std::vector<ChunkPos> dropped;
         std::unordered_set<ChunkPos, ChunkPosHash> pinned;  // asked for by Load: never dropped
+        std::unordered_set<ChunkPos, ChunkPosHash> urgent; // destination chunks for portal trips
         bool TakeNearest(std::vector<ChunkPos>& batch, size_t take);
         std::vector<std::pair<ChunkPos, std::shared_ptr<ChunkEntry>>> done;
         bool stopping = false;

@@ -38,6 +38,9 @@ option(PERLITE_EMBED "Build perlite_embed: the server without a wasm runtime, fo
 option(PERLITE_BUILD_SHARED "Build the perlite shared library with the C embedding API" ${PERLITE_TOP_LEVEL})
 option(PERLITE_BUILD_EXE "Build the perlite executable" ${PERLITE_TOP_LEVEL})
 option(PERLITE_BUILD_TESTS "Build the Perlite tests" ${PERLITE_TOP_LEVEL})
+if(PERLITE_BUILD_EXE AND NOT PERLITE_NETHERNET)
+    message(FATAL_ERROR "The standalone Perlite server requires NetherNet. Disable PERLITE_BUILD_EXE for a private embedded-only build.")
+endif()
 option(PERLITE_WASM3 "Run plugins on wasm3 (32-bit modules only) even when WasmEdge is available" OFF)
 if(EMSCRIPTEN)
     set(PERLITE_LEVELDB_DEFAULT OFF)
@@ -124,6 +127,7 @@ set(PERLITE_SOURCES
     src/world/inventory/Inventory.cpp
     src/world/inventory/Stations.cpp
     src/server/Connections.cpp
+    src/server/Redstone.cpp
     src/world/inventory/ItemNbt.cpp
     src/world/level/block/BlockCatalog.cpp
     src/world/level/block/Blocks.cpp
@@ -139,7 +143,9 @@ set(PERLITE_SOURCES
     src/world/level/levelgen/bedrock/BlockTraitsData.cpp
     src/world/level/levelgen/bedrock/Carvers.cpp
     src/world/level/levelgen/bedrock/Pack.cpp
+    src/world/level/levelgen/bedrock/SpawnRules.cpp
     src/world/level/levelgen/bedrock/Surface.cpp
+    src/world/level/levelgen/bedrock/Features.cpp
     src/world/level/levelgen/bedrock/Fill.cpp
     src/world/level/levelgen/bedrock/Overworld.cpp
     src/world/level/levelgen/bedrock/OverworldNoise.cpp
@@ -148,11 +154,10 @@ set(PERLITE_SOURCES
     src/world/level/levelgen/bedrock/Spline.cpp
     src/world/level/levelgen/bedrock/Terrain.cpp
     src/world/level/levelgen/vanilla/BiomeData.cpp
+    src/world/level/levelgen/vanilla/BiomeZoom.cpp
     src/world/level/levelgen/vanilla/DataPack.cpp
     src/world/level/levelgen/vanilla/DensityFunction.cpp
     src/world/level/levelgen/vanilla/FeatureData.cpp
-    src/world/level/levelgen/vanilla/JavaDecorator.cpp
-    src/world/level/levelgen/vanilla/JavaFeatureData.cpp
     src/world/level/levelgen/vanilla/Noise.cpp
     src/world/level/levelgen/vanilla/OverworldShapeData.cpp
     src/world/level/levelgen/vanilla/VanillaAquifer.cpp
@@ -169,7 +174,6 @@ set(PERLITE_SOURCES
     src/world/level/levelgen/vanilla/VanillaFeatures.cpp
     src/world/level/levelgen/vanilla/VanillaMaterials.cpp
     src/world/level/levelgen/vanilla/VanillaSurface.cpp
-    src/world/level/levelgen/vanilla/VanillaTerrain.cpp
     src/world/level/portal/Portals.cpp
     src/protocol/NbtTree.cpp
     src/world/level/storage/LevelDb.cpp
@@ -232,7 +236,6 @@ if(NOT MSVC)
     set(PERLITE_STRICT_FP
         src/world/level/levelgen/vanilla/Noise.cpp
         src/world/level/levelgen/vanilla/DensityFunction.cpp
-        src/world/level/levelgen/vanilla/VanillaTerrain.cpp
         src/world/level/levelgen/vanilla/VanillaSurface.cpp
         src/world/level/levelgen/vanilla/VanillaAquifer.cpp
         src/world/level/levelgen/vanilla/VanillaMaterials.cpp

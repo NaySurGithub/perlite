@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <tuple>
 
 namespace perlite {
     namespace {
@@ -324,7 +325,7 @@ namespace perlite {
         // The game's brewing recipes: potion ids as Bedrock numbers them.
         struct Brew {
             int from;
-            const char* ingredient;
+            std::string ingredient;
             int to;
         };
         const Brew kBrews[] = {
@@ -341,12 +342,22 @@ namespace perlite {
             {4, "blaze_powder", 31}, {31, "redstone", 32}, {31, "glowstone_dust", 33}, {31, "fermented_spider_eye", 34},
             {32, "fermented_spider_eye", 35}, {34, "redstone", 35}, {4, "turtle_helmet", 37}, {37, "redstone", 38},
             {37, "glowstone_dust", 39}, {4, "phantom_membrane", 40}, {40, "redstone", 41}, {4, "breeze_rod", 43},
-            {4, "cobweb", 44}, {4, "slime_block", 45}, {4, "stone", 46},
+            {4, "web", 44}, {4, "slime", 45}, {4, "stone", 46},
         };
+        std::vector<Brew> activeBrews(std::begin(kBrews), std::end(kBrews));
+    }
+
+    void SetPackBrews(std::vector<std::tuple<int, std::string, int>> brews) {
+        if (brews.empty()) return;
+        if (brews.size() >= 50) activeBrews.clear();
+        for (auto& [from, ingredient, to] : brews) {
+            std::erase_if(activeBrews, [&](const Brew& b){return b.from == from && b.ingredient == ingredient;});
+            activeBrews.push_back({from, std::move(ingredient), to});
+        }
     }
 
     void ForEachBrew(const std::function<void(int, const std::string&, int)>& fn) {
-        for (const Brew& b : kBrews)
+        for (const Brew& b : activeBrews)
             fn(b.from, b.ingredient, b.to);
     }
 
@@ -354,7 +365,7 @@ namespace perlite {
         const std::string n = NameOf(ingredient);
         if (n == "gunpowder" || n == "dragon_breath")
             return true;
-        for (const Brew& b : kBrews)
+        for (const Brew& b : activeBrews)
             if (n == b.ingredient)
                 return true;
         return false;
@@ -375,7 +386,7 @@ namespace perlite {
             outMeta = potionMeta;
             return outItem != 0;
         }
-        for (const Brew& b : kBrews)
+        for (const Brew& b : activeBrews)
             if (b.from == potionMeta && n == b.ingredient) {
                 outItem = potionItem;
                 outMeta = static_cast<uint16_t>(b.to);

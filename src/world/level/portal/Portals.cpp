@@ -4,6 +4,7 @@
 #include "world/level/block/BlockCatalog.hpp"
 #include "world/level/block/Blocks.hpp"
 #include "world/actor/ActorManager.hpp"
+#include "world/actor/mob/MobRegistry.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -132,6 +133,16 @@ namespace perlite {
                     by.DamageHeld(1);
                 by.SendSlot(by.Inventory().selected);
             }
+            return true;
+        }
+        if (item.name.ends_with("_spawn_egg")) {
+            const std::string mob = item.name.substr(0,item.name.size()-10);
+            if (!MobRegistry::Instance().Find(mob)) return false;
+            const int tx=x+kFaceOffset[face][0],ty=y+kFaceOffset[face][1],tz=z+kFaceOffset[face][2];
+            auto* world=LoadedWorld(dimension);const auto range=RangeOf(dimension);
+            if(!world||ty<range.minY||ty>range.MaxY()||!world->Column(tx>>4,tz>>4)||!by.InReach(tx,ty,tz)||BlockSolid(world->GetBlock(tx,ty,tz)))return false;
+            if(!MobsIn(dimension).Spawn(mob,tx+0.5,ty,tz+0.5,true))return false;
+            if(!by.Creative()){by.Inventory().TakeHeld(1);by.SendSlot(by.Inventory().selected);}
             return true;
         }
         if (item.name == "minecraft:end_crystal")
@@ -415,7 +426,7 @@ namespace perlite {
         for (int cx = cx0; cx <= cx1; cx++)
             for (int cz = cz0; cz <= cz1; cz++)
                 if (!world.Peek({cx, cz})) {
-                    world.Request({cx, cz});
+                    world.Request({cx, cz}, true);
                     ready = false;
                 }
         return ready;
@@ -501,9 +512,8 @@ namespace perlite {
             if (s->portalCooldown > 0)
                 continue;
             if (end) {
-                // Waits (at most ten seconds) for the end platform's chunks.
-                if (!PortalTargetReady(*s, true) && ++s->portalTicks < 200)
-                    continue;
+                // Do not move the player onto an ungenerated or only partially built platform.
+                if (!PortalTargetReady(*s, true)) { s->portalTicks = std::min(s->portalTicks + 1, 200); continue; }
                 s->portalTicks = 0;
                 s->portalCooldown = 1;
                 TravelThroughPortal(*s, true);
@@ -514,9 +524,9 @@ namespace perlite {
             const int needed = s->Creative() ? 1 : RuleValue("playersnetherportaldefaultdelay") > 0
                                                        ? RuleValue("playersnetherportaldefaultdelay")
                                                        : 80;
-            ++s->portalTicks;
+            s->portalTicks = std::min(s->portalTicks + 1, needed + 200);
             const bool ready = PortalTargetReady(*s, false);
-            if (s->portalTicks >= needed && (ready || s->portalTicks >= needed + 200)) {
+            if (s->portalTicks >= needed && ready) {
                 s->portalTicks = 0;
                 TravelThroughPortal(*s, false);
             }

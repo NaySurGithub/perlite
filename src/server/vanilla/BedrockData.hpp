@@ -17,6 +17,8 @@ namespace perlite {
         int16_t networkId = 0;
         int32_t version = 0;
         bool componentBased = false;
+        int maxStack = 0; // zero means legacy data did not include the field
+        int maxDurability = -1;
     };
 
     class BedrockData {

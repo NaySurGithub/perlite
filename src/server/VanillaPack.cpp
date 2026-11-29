@@ -27,7 +27,7 @@ namespace perlite::vanillapack {
         constexpr const char* kLinks = "https://net-secondary.web.minecraft-services.net/api/v1.0/download/links";
         constexpr const char* kMarker = ".source";
         // Bumped when the layout of the kept pack changes, so an older copy is rebuilt.
-        constexpr const char* kLayout = "bds-pack 3"; // 3: also the definitions/ features and feature rules
+        constexpr const char* kLayout = "bds-pack 4"; // 4: also the definitions/ spawn groups
 
         bool Complete(const fs::path& dir) {
             std::error_code ec;
@@ -215,7 +215,7 @@ namespace perlite::vanillapack {
             std::replace(name.begin(), name.end(), '\\', '/');
             // The server's world generation features and their placement rules are kept beside the
             // packs, in definitions/; the world generator reads them from the kept folder.
-            for (const char* folder : {"definitions/features/", "definitions/feature_rules/"}) {
+            for (const char* folder : {"definitions/features/", "definitions/feature_rules/", "definitions/spawn_groups/"}) {
                 const size_t def = name.find(folder);
                 if (def != std::string::npos && def == name.find("definitions/")) {
                     const std::string rel = name.substr(def + std::strlen("definitions/"));

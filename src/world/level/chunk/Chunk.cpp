@@ -2,6 +2,7 @@
 
 #include "world/level/block/Blocks.hpp"
 #include "protocol/NbtWriter.hpp"
+#include "world/level/block/PistonArm.hpp"
 #include <mutex>
 #include <string_view>
 
@@ -384,6 +385,8 @@ namespace perlite {
                 return "RespawnAnchor";
             if (n == "frame" || n == "glow_frame")
                 return n == "frame" ? "ItemFrame" : "GlowItemFrame";
+            if (n == "piston" || n == "sticky_piston")
+                return "PistonArm";
             if (n == "moving_block")
                 return "MovingBlock";
             return "";
@@ -409,10 +412,16 @@ namespace perlite {
 
     // The chunk's block actors, as the payload's tail carries them: one network NBT compound each.
     void ChunkColumn::AppendBlockActors(std::vector<uint8_t>& out, int chunkX, int chunkZ, int dimension) const {
+        AppendBlockActorsWithLookup(*this,out,chunkX,chunkZ,dimension,[&](int x,int y,int z) {
+            return (x>>4)==chunkX&&(z>>4)==chunkZ?Get(x&15,y,z&15):uint16_t(0);
+        });
+    }
+    void AppendBlockActorsWithLookup(const ChunkColumn& column,std::vector<uint8_t>& out,int chunkX,int chunkZ,int dimension,
+            const std::function<uint16_t(int,int,int)>& lookup) {
         const BlockRegistry& blocks = BlockRegistry::Instance();
         const DimensionRange range = RangeOf(dimension);
         for (int sec = range.FirstSection(); sec < range.FirstSection() + range.SectionCount(); sec++) {
-            const Section& s = sections[static_cast<size_t>(sec)];
+            const auto& s = column.SectionAt(sec);
             if (!s.cells) {
                 if (s.uniform == BlockRegistry::kAir || !*ActorIdCached(s.uniform, blocks))
                     continue;
@@ -426,6 +435,12 @@ namespace perlite {
                     continue;
                 const int lx = i >> 8, lz = (i >> 4) & 15, ly = i & 15;
                 nbt::Writer w(nbt::Encoding::Network);
+                if(std::string_view(id)=="PistonArm") {
+                    const auto p=DecodePiston(b);if(!p)continue;
+                    const int x=chunkX*16+lx,y=kMinY+sec*16+ly,z=chunkZ*16+lz;
+                    WritePistonArm(w,x,y,z,p->sticky,MatchingPistonHead(*p,lookup(x+p->x,y+p->y,z+p->z)));
+                    out.insert(out.end(),w.Bytes().begin(),w.Bytes().end());continue;
+                }
                 w.BeginRoot();
                 w.PutString("id", id);
                 w.PutInt("x", chunkX * 16 + lx);

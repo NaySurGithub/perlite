@@ -9,6 +9,7 @@
 #include <string>
 
 namespace perlite {
+    namespace bedrock { class SpawnRules; }
 
     // Decorating a chunk replays the features of the chunks around it. A neighbour's feature reads
     // up to one chunk beyond its own, so the replay needs two rings of undecorated chunks to read
@@ -66,6 +67,7 @@ namespace perlite {
         }
 
         virtual bool HasBiomes() const { return false; }
+        virtual const bedrock::SpawnRules* BedrockSpawns() const { return nullptr; }
         virtual bool Decorates() const { return false; }
         virtual const json::Value* Spawns(int tableIndex) const {
             (void)tableIndex;

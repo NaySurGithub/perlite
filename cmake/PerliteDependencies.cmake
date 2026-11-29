@@ -8,8 +8,20 @@ endif()
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
 
+# Prefer the pinned local source distributions when available. Explicit CPM
+# overrides still take precedence (for example a recursive libdatachannel checkout).
+foreach(_dep IN ITEMS wasm3 leveldb)
+    if(NOT CPM_${_dep}_SOURCE AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../vendor/${_dep}/CMakeLists.txt")
+        get_filename_component(CPM_${_dep}_SOURCE "${CMAKE_CURRENT_LIST_DIR}/../vendor/${_dep}" ABSOLUTE)
+    endif()
+endforeach()
+
 if(NOT TARGET miniz)
-    CPMAddPackage(NAME miniz GITHUB_REPOSITORY richgel999/miniz GIT_TAG 3.0.2)
+    if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../vendor/miniz/CMakeLists.txt")
+        add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../vendor/miniz" "${CMAKE_CURRENT_BINARY_DIR}/vendor/miniz" EXCLUDE_FROM_ALL)
+    else()
+        CPMAddPackage(NAME miniz GITHUB_REPOSITORY richgel999/miniz GIT_TAG 3.0.2)
+    endif()
 endif()
 set_target_properties(miniz PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -39,7 +51,23 @@ else()
 endif()
 
 if(PERLITE_NETHERNET)
+    # GitHub's source ZIP omits submodules. Only prefer the local checkout when
+    # all dependency trees are present; otherwise retain CPM's recursive fetch.
+    if(NOT CPM_libdatachannel_SOURCE AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../vendor/libdatachannel/CMakeLists.txt")
+        set(_perlite_dc_complete TRUE)
+        foreach(_dc_dep IN ITEMS plog usrsctp libsrtp libjuice json)
+            if(NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/../vendor/libdatachannel/deps/${_dc_dep}/CMakeLists.txt")
+                set(_perlite_dc_complete FALSE)
+            endif()
+        endforeach()
+        if(_perlite_dc_complete)
+            get_filename_component(CPM_libdatachannel_SOURCE "${CMAKE_CURRENT_LIST_DIR}/../vendor/libdatachannel" ABSOLUTE)
+        else()
+            message(STATUS "perlite: local libdatachannel is missing submodules; using the normal recursive fetch (or set CPM_libdatachannel_SOURCE to a complete checkout)")
+        endif()
+    endif()
     if(NOT TARGET datachannel AND NOT TARGET datachannel-static)
+        set(NO_MEDIA ON CACHE BOOL "" FORCE) # NetherNet uses data channels only.
         set(NO_EXAMPLES ON CACHE BOOL "" FORCE)
         set(NO_TESTS ON CACHE BOOL "" FORCE)
         set(LIBSRTP_TEST_APPS OFF CACHE BOOL "" FORCE)

@@ -10,7 +10,7 @@ Not affiliated with Mojang AB.
 
 ## Building
 
-Needs CMake 3.28+, a C++23 compiler, Python 3, OpenSSL and zlib. The first configure downloads perlin-api, libdatachannel, miniz, wasm3 and LevelDB (the zlib build Bedrock worlds use).
+Needs CMake 3.28+, a C++23 compiler, Python 3, OpenSSL and zlib. The supplied offline source bundle includes perlin-api, miniz, wasm3, LevelDB, the pinned Minecraft-data catalogs and recursive libdatachannel v0.23.2. CMake prefers these local copies; upstream checkout builds fetch missing dependencies.
 
 ```sh
 cmake -B build -G Ninja
@@ -21,7 +21,7 @@ ctest --test-dir build
 
 | Option | Default | What it does |
 |--------|---------|--------------|
-| `PERLITE_NETHERNET` | ON | NetherNet transport (WebRTC), the only way Bedrock 26.60+ clients join. Without it only in-process (loopback) connections work. |
+| `PERLITE_NETHERNET` | ON | NetherNet transport (WebRTC), the only way Bedrock 26.60+ clients join. Required for standalone builds. OFF is supported only with `PERLITE_BUILD_EXE=OFF` for embedded-only hosts. Loopback is private to embedded singleplayer and local tests. |
 | `PERLITE_LEVELDB` | ON (OFF on the web) | Save worlds in the Bedrock LevelDB format. |
 | `PERLITE_EMBED` | OFF | Build `perlite_embed`, the server without a wasm runtime, for hosts that bring their own. |
 | `PERLITE_BUILD_EXE`, `PERLITE_BUILD_SHARED`, `PERLITE_BUILD_TESTS` | ON at top level | The executable, the shared library with the C API, the tests. |
@@ -40,7 +40,7 @@ Perlite ships with a commented `server.properties` and reads it as it is: there 
 | `enable-packet-rate-limiter` | `true` | Drops clients that flood the server with packets. |
 | `perlite-world-storage` | `leveldb` | `leveldb` saves the world in `worlds/<level-name>`; `none` keeps it in memory. |
 | `perlite-autosave-seconds` | `300` | How often the world is saved; 0 saves only on stop and `/save`. |
-| `perlite-generator` | `vanilla` | `vanilla` or `flat`. |
+| `perlite-generator` | `bedrock` | `bedrock` or `flat`. Legacy `vanilla` selects Bedrock, not Java terrain. Use a fresh world to avoid seams. |
 | `perlite-plugin-dir`, `perlite-block-data-dir`, `perlite-flat-layers`, `perlite-ice-servers`, `perlite-ice-bind-address`, `perlite-auth-root-keys` | | Same as before the split; the old `perlin-*` spellings still load. |
 
 ### Ports and joining
@@ -49,7 +49,7 @@ Players join with the server's address and `server-port` (19132 by default): the
 
 Connect to `127.0.0.1` or the machine's LAN address (for example `192.168.1.20`), never `0.0.0.0`: that is a "listen on every interface" address for `server-ip`, not one a client can reach.
 
-The server's NetherNet identity key lives in `nethernet-identity.pem` in the data folder. Keep it: a new key makes every player confirm the server again on their next join.
+NetherNet is the only public server transport. Legacy transport overrides do not enable RakNet. The server's NetherNet identity key lives in `nethernet-identity.pem` in the data folder. Keep and back it up securely: a new key makes every player confirm the server again on their next join. The LAN network ID is derived from the public key. An invalid or unreadable identity now stops NetherNet startup rather than replacing the key. See [BDS compatibility and validation](docs/BDS_COMPATIBILITY.md).
 
 ### Logs
 
@@ -57,7 +57,7 @@ The console and `logs/latest.log` use one line per event, `[HH:MM:SS] [thread/LE
 
 ### Vanilla data
 
-Perlite contains no Mojang assets. By running it you accept the [Minecraft EULA](https://www.minecraft.net/eula), which the server also says as the first line of its log. On the first start it downloads the latest Bedrock Dedicated Server from minecraft.net, keeps only its vanilla behavior packs (the `vanilla` pack and the versioned packs stacked on it, merged in version order with their packed `.brarchive` folders unpacked) in `vanilla_behavior_pack/` in the data folder, and deletes the rest of the download. It downloads again when a newer server comes out. Mob collision boxes, scale, size classes, coat variants, health, speed and attack damage come from it, and so do the block shapes, the station recipes, the structure templates and the loot tables. Without it the server still runs, with built-in mob sizes, full-cube block shapes and no template structures. `perlite-download-vanilla-pack=false` turns the download off; `PERLITE_VANILLA_PACK=<folder>` points at a copy you already have.
+Perlite contains no Mojang assets. By running it you accept the [Minecraft EULA](https://www.minecraft.net/eula), which the server also says as the first line of its log. On the first start it downloads the latest Bedrock Dedicated Server from minecraft.net, keeps only its vanilla behavior packs (the `vanilla` pack and the versioned packs stacked on it, merged in version order with their packed `.brarchive` folders unpacked) in `vanilla_behavior_pack/` in the data folder, and deletes the rest of the download. It downloads again when a newer server comes out. Mob collision boxes, scale, size classes, coat variants, health, speed and attack damage come from it, and so do the block shapes, the station recipes, the structure templates and the loot tables. Normal Bedrock terrain requires this pack; initialization fails rather than switching generators. Flat worlds can run without it, using built-in mob sizes and block shapes. The local BDS import tool is documented in `docs/BDS_COMPATIBILITY.md`. `perlite-download-vanilla-pack=false` turns the download off; `PERLITE_VANILLA_PACK=<folder>` points at a copy you already have.
 
 ### Gameplay
 
@@ -72,3 +72,7 @@ Other files in the data folder: `allowlist.json`, `permissions.json`, `banned-pl
 ### Client-controlled view distance
 
 Singleplayer and embedded loopback servers without a configured maximum follow the client's live chunk-radius requests (2–128 chunks). For standalone servers, `view-distance=12` in the shipped configuration is the default cap; set `view-distance=0` for automatic client-controlled distance, or choose a positive maximum. In the embedded API, `max_view_distance` explicitly overrides the configured cap, including 0 for automatic mode. The old `view_distance` JSON override is treated as a legacy startup hint on loopback connections so older Perlin versions cannot accidentally cap the world at the initial setting; for non-loopback servers it remains a maximum. World generation and simulation distance are independent: larger distances may take time and memory to populate.
+
+### Local BDS compatibility verification
+
+See [BDS compatibility and verification](docs/BDS_COMPATIBILITY.md) for the local behavior-pack importer, actual BDS terrain fixture, reference probe, differential tests, and offline dependency configuration. The normal Overworld is Bedrock-only; exact BDS equivalence is not yet established.

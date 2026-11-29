@@ -559,6 +559,8 @@ namespace perlite {
         root.SetInt("GameType", info.gameType);
         root.SetInt("Difficulty", info.difficulty);
         root.SetInt("Generator", info.generator);
+        if (!info.perliteGenerator.empty())
+            root.SetString("PerliteGenerator", info.perliteGenerator);
         root.SetInt("StorageVersion", 10);
         root.SetInt("NetworkVersion", 2225);
         root.SetInt("Platform", 2);
@@ -631,6 +633,7 @@ namespace perlite {
         info.gameType = static_cast<int>(root.Int("GameType", info.gameType));
         info.difficulty = static_cast<int>(root.Int("Difficulty", info.difficulty));
         info.generator = static_cast<int>(root.Int("Generator", info.generator));
+        info.perliteGenerator = root.String("PerliteGenerator", "");
         info.commandsEnabled = root.Int("commandsEnabled", 1) != 0;
         info.hardcore = root.Int("IsHardcore", 0) != 0;
         info.flatLayers = FlatLayersText(root.String("FlatWorldLayers", ""));

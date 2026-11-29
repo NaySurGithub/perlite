@@ -108,6 +108,8 @@ namespace perlite {
             item.networkId = static_cast<int16_t>(e[1].Int());
             item.version = static_cast<int32_t>(e[2].Int());
             item.componentBased = e[3].Int() != 0;
+            item.maxStack = static_cast<int>(std::clamp<int64_t>(e[4].Int(0), 0, 255));
+            item.maxDurability = static_cast<int>(std::clamp<int64_t>(e[5].Int(-1), -1, 65535));
             if (!item.name.empty())
                 items.push_back(std::move(item));
         }

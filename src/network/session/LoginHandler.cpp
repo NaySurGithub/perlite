@@ -269,7 +269,7 @@ namespace perlite {
         g.biomeType = 0;
         g.biomeName = "plains";
         g.dimension = static_cast<proto::StartGamePacketDimension>(dimension);
-        g.generator = cfg.generator == "vanilla" ? 1 : 2;
+        g.generator = cfg.generator == "flat" ? 2 : 1;
         g.worldGamemode = static_cast<proto::GameMode>(cfg.gameMode);
         g.difficulty = cfg.difficulty;
         g.hardcore = cfg.hardcore;

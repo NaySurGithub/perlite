@@ -52,6 +52,7 @@ namespace perlite {
             type.def.babyScale = v->babyScale;
             type.def.babyWidth = v->babyWidth;
             type.def.babyHeight = v->babyHeight;
+            type.brain = v->brain;
             type.sizes = v->sizes;
             type.variants = v->variants;
         }
@@ -128,6 +129,7 @@ namespace perlite {
         if (attack > 0)
             def.damage = attack;
         const MobType& added = Add(def, from->category, nullptr);
+        const_cast<MobType&>(added).brain = from->brain;
         const_cast<MobType&>(added).sizes = from->sizes;
         const_cast<MobType&>(added).variants = from->variants;
         return &added;

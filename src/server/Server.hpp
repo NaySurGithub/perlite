@@ -3,6 +3,7 @@
 #include "server/access/BanList.hpp"
 #include "server/commands/Commands.hpp"
 #include "server/Config.hpp"
+#include "server/Redstone.hpp"
 #include "server/packs/ResourcePackManager.hpp"
 #include "world/level/storage/WorldStorage.hpp"
 #include "network/Connection.hpp"
@@ -183,6 +184,7 @@ namespace perlite {
             int burn = 0, burnMax = 0, cook = 0;
             std::array<int, 4> timers{}; // a campfire's four cooking slots
             bool lit = false;
+            int transferCooldown = 0, triggerDelay = 0;
             int dimension = 0;
         };
         bool UseBlock(Session& by, int x, int y, int z);
@@ -385,6 +387,10 @@ namespace perlite {
         ActorManager* mobWorld = nullptr; // the overworld's
         std::unordered_map<int64_t, BlockContainer> containers;
         void TickContainers();
+        void TickAutomation();
+        BlockContainer* ContainerAt(int dimension, int x, int y, int z);
+        int32_t NextAutomationStackId();
+        int32_t automationStackId = 0x40000000;
         void SaveContainers();
         void LoadContainers(int dimension, ChunkPos pos);
         void ConsumeGenerated(int dimension, ChunkPos pos);
@@ -412,6 +418,11 @@ namespace perlite {
             int dimension, x, y, z;
         };
         std::vector<SupportCheck> supportQueue;
+        Redstone redstone;
+        Redstone::Access RedstoneWorld();
+        std::optional<int> RedstoneAnalog(Redstone::Pos p) const;
+        void QueueChunkRedstone(int dimension, ChunkPos pos);
+        bool UseRedstone(int dimension, int x, int y, int z);
         void TickFire();
         void TickFluids();
         void QueueBlockUpdate(int dimension, int x, int y, int z, uint16_t block, int layer);

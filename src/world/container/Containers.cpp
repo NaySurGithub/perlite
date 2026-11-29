@@ -1,3 +1,7 @@
+#include "world/container/ContainerKind.hpp"
+#include "world/actor/ActorManager.hpp"
+#include "world/actor/mob/MobRegistry.hpp"
+#include "world/level/block/Waterlog.hpp"
 #include "server/VanillaPack.hpp"
 #include "server/Server.hpp"
 #include "common/Log.hpp"
@@ -63,6 +67,9 @@ namespace perlite {
                 return proto::WindowType::Enchantment;
             case 13:
                 return proto::WindowType::BrewingStand;
+            case container::Hopper: return proto::WindowType::Hopper;
+            case container::Dropper: return proto::WindowType::Dropper;
+            case container::Dispenser: return proto::WindowType::Dispenser;
             default:
                 return proto::WindowType::Container;
             }
@@ -105,14 +112,66 @@ namespace perlite {
             return 12;
         if (n == "brewing_stand")
             return 13;
+        if (n == "campfire" || n == "soul_campfire") return 14;
+        if (n == "hopper") return container::Hopper;
+        if (n == "dropper") return container::Dropper;
+        if (n == "dispenser") return container::Dispenser;
         return -1;
     }
 
+    int32_t Server::NextAutomationStackId() {
+        if (automationStackId == INT32_MAX) automationStackId = 0x40000000;
+        return automationStackId++;
+    }
+
+    Server::BlockContainer* Server::ContainerAt(int dim, int x, int y, int z) {
+        const auto* world = LoadedWorld(dim);
+        const auto range = RangeOf(dim);
+        if (!world || y < range.minY || y > range.MaxY() || !world->Column(x >> 4, z >> 4)) return nullptr;
+        const int kind = ContainerKindOf(BlockRegistry::Instance().Name(world->GetBlock(x,y,z)));
+        if (!container::Persistent(kind)) return nullptr;
+        auto [it, fresh] = containers.try_emplace(Key(x,y,z,dim));
+        auto& c = it->second;
+        if (fresh) {
+            c.kind=kind; c.dimension=dim; c.x=x; c.y=y; c.z=z;
+            c.slots.resize(container::Slots(kind));
+            blockEntityChunks.insert({dim,x>>4,z>>4});
+        }
+        return c.kind == kind ? &c : nullptr;
+    }
+
+    std::optional<int> Server::RedstoneAnalog(Redstone::Pos p) const {
+        const ChunkManager* world=LoadedWorld(p.dimension);
+        if(!world||!world->Column(p.x>>4,p.z>>4))return std::nullopt;
+        const auto block=world->GetBlock(p.x,p.y,p.z);
+        const std::string name=BlockRegistry::Instance().Name(block);
+        const int kind=ContainerKindOf(name);
+        if(container::GeneralStorage(kind)||kind==2||kind==3||kind==4||kind==13) {
+            const auto it=containers.find(Key(p.x,p.y,p.z,p.dimension));
+            if(it==containers.end()||it->second.slots.empty())return 0;
+            double filled=0;
+            for(const auto& stack:it->second.slots)if(!stack.Empty())
+                filled+=std::clamp(static_cast<double>(stack.count)/std::max(1,MaxStack(stack.networkId)),0.0,1.0);
+            return filled>0?1+static_cast<int>(std::floor(14*filled/it->second.slots.size())):0;
+        }
+        const auto states=BlockRegistry::Instance().States(block);
+        if(name.ends_with("copper_bulb")) {
+            for(const auto& [key,value]:states)if(key=="lit")if(const auto* b=std::get_if<bool>(&value))return *b?15:0;
+        } else if(name=="minecraft:composter"||name=="minecraft:cake"||name=="minecraft:cauldron") {
+            for(const auto& [key,value]:states)if(const auto* n=std::get_if<int32_t>(&value)) {
+                if(name=="minecraft:composter"&&key=="composter_fill_level")return std::clamp<int>(*n,0,8);
+                if(name=="minecraft:cake"&&key=="bite_counter")return std::clamp(14-2*(*n),0,14);
+                if(name=="minecraft:cauldron"&&key=="fill_level")return std::clamp((*n+1)/2,0,3);
+            }
+        }
+        return std::nullopt;
+    }
+
     // Wooden doors, trapdoors and fence gates open and close by hand (iron ones only by redstone). A door
-    // keeps the same open state in both halves; a gate opened from behind swings away from the player.
+    // stores the open state in its lower half; a gate opened from behind swings away from the player.
     bool Server::ToggleOpenable(Session& by, int dim, int x, int y, int z) {
         ChunkManager& world = World(dim);
-        const uint16_t block = world.GetBlock(x, y, z);
+        uint16_t block = world.GetBlock(x, y, z);
         const std::string name = BlockRegistry::Instance().Name(block);
         const bool door = name.ends_with("_door") && !name.ends_with("trapdoor");
         const bool trapdoor = name.ends_with("trapdoor");
@@ -121,6 +180,17 @@ namespace perlite {
             return false;
         if (name == "minecraft:iron_door" || name == "minecraft:iron_trapdoor")
             return false;
+        const auto upperHalf=[](uint16_t id) {
+            for (const auto& [k,v]:BlockRegistry::Instance().States(id))
+                if (k=="upper_block_bit") if (const auto* b=std::get_if<bool>(&v)) return *b;
+            return false;
+        };
+        if (door) {
+            if (upperHalf(block)) { --y; block=world.GetBlock(x,y,z); }
+            const auto upper=world.GetBlock(x,y+1,z);
+            if (BlockRegistry::Instance().Name(block)!=name || upperHalf(block) ||
+                BlockRegistry::Instance().Name(upper)!=name || !upperHalf(upper)) return false;
+        }
         StateList states = BlockRegistry::Instance().States(block);
         bool open = false;
         for (const auto& [k, v] : states)
@@ -151,13 +221,6 @@ namespace perlite {
                         facing = kLook[look];
         }
         ApplyBlock(dim, x, y, z, withOpen(block, open, facing.empty() ? nullptr : &facing));
-        if (door) {
-            for (int dy : {-1, 1}) {
-                const uint16_t other = world.GetBlock(x, y + dy, z);
-                if (BlockRegistry::Instance().Name(other) == name)
-                    ApplyBlock(dim, x, y + dy, z, withOpen(other, open, nullptr));
-            }
-        }
         const char* sound = door ? (open ? "DoorOpen" : "DoorClose") : trapdoor ? (open ? "TrapdoorOpen" : "TrapdoorClose")
                                                                          : (open ? "FenceGateOpen" : "FenceGateClose");
         const int32_t hash = BlockRegistry::Instance().Hash(block);
@@ -175,7 +238,7 @@ namespace perlite {
         if (name == "minecraft:campfire" || name == "minecraft:soul_campfire") {
             // Food goes on a campfire's four spots and cooks in thirty seconds.
             ItemStack& held = by.Inventory().HeldRef();
-            if (held.Empty() || !Recipes::Instance().Smelt(ItemName(held.networkId), 3))
+            if (held.Empty() || !Recipes::Instance().Smelt(ItemName(held.networkId), 3, held.meta))
                 return false;
             auto [it, fresh] = containers.try_emplace(Key(x, y, z, dim));
             BlockContainer& c = it->second;
@@ -204,6 +267,8 @@ namespace perlite {
             by.StartSleeping(x, y, z);
             return true;
         }
+        if (UseRedstone(dim, x, y, z))
+            return true;
         if (ToggleOpenable(by, dim, x, y, z))
             return true;
         const int kind = ContainerKindOf(name);
@@ -214,8 +279,8 @@ namespace perlite {
         CloseContainer(by);
         static int windowCounter = 0;
         const int window = 1 + (windowCounter++ % 99);
-        if (kind >= 5 && kind != 13) {
-            by.Inventory().containerKind = kind == 12 ? 12 : -1;
+        if (!container::Persistent(kind)) {
+            by.Inventory().containerKind = kind;
             by.Inventory().container.clear();
             if (kind == 12) {
                 // Bookshelves around the table with air between them and it (the game's rule).
@@ -234,27 +299,20 @@ namespace perlite {
             by.OpenWindow(window, WindowOf(kind), x, y, z);
             return true;
         }
-        auto [it, fresh] = containers.try_emplace(Key(x, y, z, dim));
-        BlockContainer& c = it->second;
-        if (fresh) {
-            c.kind = kind;
-            c.dimension = dim;
-            c.x = x;
-            c.y = y;
-            c.z = z;
-            c.slots.assign(kind == 13 ? 5 : kind >= 2 ? 3 : 27, ItemStack{});
-        }
+        auto* found = ContainerAt(dim, x, y, z);
+        if (!found) return false;
+        BlockContainer& c = *found;
         by.Inventory().containerKind = kind;
         by.Inventory().container = c.slots;
         for (ItemStack& slot : c.slots)
             if (!slot.Empty() && slot.stackId == 0)
-                slot.stackId = by.Inventory().NewStackId(); // loot rolled at generation has none yet
+                slot.stackId = NextAutomationStackId(); // generated or loaded items have no wire stack ID yet
         by.Inventory().container = c.slots;
         by.openContainer = Key(x, y, z, dim);
         by.OpenWindow(window, WindowOf(kind), x, y, z);
         ContainerLid(dim, x, y, z, kind, true);
         by.SendWindowContents(SlotType(kind), c.slots);
-        if (kind >= 2) {
+        if ((kind >= 2 && kind <= 4) || kind == 13) {
             by.SendWindowData(0, c.cook);
             by.SendWindowData(1, c.burn);
             by.SendWindowData(2, c.burnMax);
@@ -266,7 +324,14 @@ namespace perlite {
         const auto it = containers.find(by.openContainer);
         if (it == containers.end())
             return;
-        it->second.slots = by.Inventory().container;
+        auto& c = it->second;
+        const auto& next = by.Inventory().container;
+        if (c.kind >= 2 && c.kind <= 4 && c.slots.size() == 3 && next.size() == 3 &&
+            !c.slots[0].Same(next[0])) c.cook = 0;
+        if (c.kind == 13 && c.slots.size() == 5 && next.size() == 5 &&
+            !c.slots[0].Same(next[0])) c.cook = 0;
+        c.slots = next;
+        redstone.Notify({it->second.dimension,it->second.x,it->second.y,it->second.z});
         for (Session* s : InGamePlayers())
             if (s != &by && s->openContainer == by.openContainer) {
                 s->Inventory().container = it->second.slots;
@@ -353,25 +418,304 @@ namespace perlite {
         for (const ItemStack& stack : it->second.slots)
             if (!stack.Empty())
                 SpawnItem(stack, x + 0.5, y + 0.5, z + 0.5, 0.0, 0.15, 0.0, 10, dimension);
+        blockEntityChunks.insert({dimension,x>>4,z>>4});
         containers.erase(it);
     }
 
     void Server::PushContainer(BlockContainer& c, bool slotsChanged) {
         const int64_t key = Key(c.x, c.y, c.z, c.dimension);
+        if(slotsChanged)redstone.Notify({c.dimension,c.x,c.y,c.z});
         for (Session* s : InGamePlayers())
             if (s->openContainer == key) {
                 if (slotsChanged) {
                     s->Inventory().container = c.slots;
                     s->SendWindowContents(SlotType(c.kind), c.slots);
                 }
-                s->SendWindowData(0, c.cook);
-                s->SendWindowData(1, c.burn);
-                s->SendWindowData(2, c.burnMax);
+                if ((c.kind >= 2 && c.kind <= 4) || c.kind == 13) {
+                    s->SendWindowData(0, c.cook);
+                    s->SendWindowData(1, c.burn);
+                    s->SendWindowData(2, c.burnMax);
+                }
             }
+    }
+
+    namespace {
+        constexpr int kFaces[6][3] = {{0,-1,0},{0,1,0},{0,0,-1},{0,0,1},{-1,0,0},{1,0,0}};
+        int NumberState(uint16_t block, std::string_view key, int fallback = 0) {
+            for (const auto& [name, value] : BlockRegistry::Instance().States(block)) if (name == key) {
+                if (const auto* n = std::get_if<int32_t>(&value)) return *n;
+                if (const auto* b = std::get_if<bool>(&value)) return *b;
+            }
+            return fallback;
+        }
+        uint16_t BooleanState(uint16_t block, std::string_view key, bool state) {
+            auto& reg = BlockRegistry::Instance();
+            auto states = reg.States(block);
+            for (auto& [name,value] : states) if (name == key) {
+                if (std::holds_alternative<bool>(value)) value=state;
+                else value=static_cast<int32_t>(state);
+                const auto hash = BlockNetworkHash(reg.Name(block),states);
+                auto& catalog=BlockCatalog::Instance();
+                return catalog.KnownHash(hash) ? catalog.RegistryId(hash) : block;
+            }
+            return block;
+        }
+        // Accessible slots on the face an item enters through. Face 1 is the top.
+        std::vector<int> InputSlots(const Server::BlockContainer& c, const ItemStack& item, int face) {
+            std::vector<int> slots;
+            if (container::GeneralStorage(c.kind)) {
+                for (size_t i=0;i<c.slots.size();++i) slots.push_back(static_cast<int>(i));
+            } else if (c.kind >= 2 && c.kind <= 4) {
+                if (face==1) slots.push_back(0);
+                else if (face!=0 && (Recipes::FuelTicks(ItemName(item.networkId))>0 || ItemName(item.networkId)=="minecraft:bucket")) slots.push_back(1);
+            } else if (c.kind==13) {
+                const auto name=ItemName(item.networkId);
+                if (face==1 && BrewIngredient(item.networkId)) slots.push_back(0);
+                else if (face!=0 && face!=1) {
+                    if (name=="minecraft:blaze_powder") slots.push_back(4);
+                    if (name=="minecraft:potion" || name=="minecraft:splash_potion" || name=="minecraft:lingering_potion" || name=="minecraft:glass_bottle")
+                        slots.insert(slots.end(),{1,2,3});
+                }
+            }
+            return slots;
+        }
+        std::vector<int> OutputSlots(const Server::BlockContainer& c) {
+            std::vector<int> slots;
+            if (container::GeneralStorage(c.kind)) {
+                for (size_t i=0;i<c.slots.size();++i) slots.push_back(static_cast<int>(i));
+            } else if (c.kind>=2 && c.kind<=4) {
+                slots.push_back(2);
+                if (ItemName(c.slots[1].networkId)=="minecraft:bucket") slots.push_back(1);
+            } else if (c.kind==13) slots={1,2,3};
+            return slots;
+        }
+        bool AllEmpty(const Server::BlockContainer& c) {
+            return std::ranges::all_of(c.slots,[](const ItemStack& s){return s.Empty();});
+        }
+    }
+
+    void Server::TickAutomation() {
+        // The snapshot permits lazy destination creation without invalidating
+        // an unordered_map iterator. Transfers are all on the server thread.
+        std::vector<Redstone::Pos> machines;
+        bool haveHoppers=false;
+        for (auto& [key,c] : containers) if (container::Automation(c.kind)) {
+            const auto* world=LoadedWorld(c.dimension);
+            if (!world || !world->Column(c.x>>4,c.z>>4)) continue;
+            machines.push_back({c.dimension,c.x,c.y,c.z});
+            if (c.kind==container::Hopper) {
+                haveHoppers=true;
+                if (c.transferCooldown>0) --c.transferCooldown;
+            }
+        }
+        if (machines.empty()) return;
+        std::ranges::sort(machines);
+        // Build a local index only when a hopper can collect items. Mark fully
+        // collected entities empty until the pass ends so indices stay valid.
+        std::unordered_map<int64_t,std::vector<size_t>> loose;
+        if (haveHoppers) for (size_t i=0;i<itemEntities.size();++i) {
+            const auto& e=itemEntities[i];
+            const int x=static_cast<int>(std::floor(e.x)), z=static_cast<int>(std::floor(e.z));
+            const int y=static_cast<int>(std::floor(e.y));
+            if (!e.stack.Empty()) {
+                loose[Key(x,y,z,e.dimension)].push_back(i);
+                loose[Key(x,y-1,z,e.dimension)].push_back(i);
+            }
+        }
+        const auto access=RedstoneWorld();
+        const auto read=[&](Redstone::Pos p){return access.read(p);};
+        const auto at=[&](Redstone::Pos p){return ContainerAt(p.dimension,p.x,p.y,p.z);};
+        const auto offset=[](Redstone::Pos p,int f){p.x+=kFaces[f][0];p.y+=kFaces[f][1];p.z+=kFaces[f][2];return p;};
+        std::set<Redstone::Pos> changed;
+        const auto dirty=[&](BlockContainer& c){changed.insert({c.dimension,c.x,c.y,c.z});};
+        // Return the number accepted. Transfer only compatible stacks, including
+        // all metadata; mutate neither side until a valid destination is found.
+        const auto insert=[&](BlockContainer& dest, const ItemStack& stack, int count, int face) {
+            if (stack.Empty() || count<=0) return 0;
+            const auto slots=InputSlots(dest,stack,face);
+            const bool wasEmpty=AllEmpty(dest);
+            int left=count;
+            for (int pass=0;pass<2 && left>0;++pass) for (int slot : slots) {
+                auto& d=dest.slots[static_cast<size_t>(slot)];
+                if (pass==0 && (d.Empty() || !d.Same(stack))) continue;
+                if (pass==1 && !d.Empty()) continue;
+                int limit=MaxStack(stack.networkId);
+                if (dest.kind==13 && slot>=1 && slot<=3) limit=1;
+                const int accepted=std::min(left,limit-(d.Empty()?0:d.count));
+                if (accepted<=0) continue;
+                if (d.Empty()) {
+                    d=stack; d.count=static_cast<uint16_t>(accepted);
+                } else d.count=static_cast<uint16_t>(d.count+accepted);
+                d.stackId=NextAutomationStackId();
+                left-=accepted;
+                if (!left) break;
+            }
+            if (left!=count) {
+                if (dest.kind==container::Hopper && wasEmpty) dest.transferCooldown=std::max(dest.transferCooldown,8);
+                dirty(dest);
+            }
+            return count-left;
+        };
+        const auto take=[&](BlockContainer& src,int slot,int count) {
+            auto& s=src.slots[static_cast<size_t>(slot)];
+            if (s.count<=count) s={};
+            else {s.count=static_cast<uint16_t>(s.count-count);s.stackId=NextAutomationStackId();}
+            if ((src.kind>=2 && src.kind<=4 && slot==0) || (src.kind==13 && slot==0))
+                if (s.Empty()) src.cook=0;
+            dirty(src);
+        };
+        const auto transfer=[&](BlockContainer& src,BlockContainer& dest,const std::vector<int>& slots,int face) {
+            if (&src==&dest) return false;
+            for (int i:slots) if (insert(dest,src.slots[static_cast<size_t>(i)],1,face)>0) {take(src,i,1);return true;}
+            return false;
+        };
+        for (const auto p:machines) {
+            auto* c=at(p);
+            const auto block=read(p);
+            if (!c || !block || !container::Automation(c->kind)) continue;
+            const bool powered=redstone.Power(p,access)>0;
+            const int face=NumberState(*block,"facing_direction",-1);
+            if (face<0 || face>5) continue;
+            const auto target=offset(p,face);
+            if (c->kind==container::Hopper) {
+                if (NumberState(*block,"toggle_bit")!=powered) ApplyBlock(p.dimension,p.x,p.y,p.z,BooleanState(*block,"toggle_bit",powered));
+                if (powered || c->transferCooldown>0) continue;
+                bool moved=false;
+                if (auto* dest=at(target)) moved=transfer(*c,*dest,OutputSlots(*c),face^1);
+                const auto above=offset(p,1);
+                if (auto* src=at(above)) moved=transfer(*src,*c,OutputSlots(*src),1)||moved;
+                else if (const auto aboveBlock=read(above); aboveBlock && !BlockSolid(*aboveBlock)) {
+                    if (const auto it=loose.find(Key(p.x,p.y,p.z,p.dimension));it!=loose.end()) for (size_t i:it->second) {
+                        auto& e=itemEntities[i];
+                        if (e.stack.Empty() || e.y<p.y+0.50 || e.y>p.y+2.0) continue;
+                        const int got=insert(*c,e.stack,e.stack.count,1);
+                        if (!got) continue;
+                        e.stack.count=static_cast<uint16_t>(e.stack.count-got);
+                        for (auto* player:PlayersIn(p.dimension)) {
+                            player->HideItem(e.id);
+                            if (!e.stack.Empty()) player->ShowItem(e);
+                        }
+                        moved=true;
+                        break;
+                    }
+                }
+                if (moved) c->transferCooldown=8;
+                continue;
+            }
+            // Dispensers and droppers fire once on a rising edge; the pending
+            // action survives a short pulse and is delayed by four game ticks.
+            const bool due=c->triggerDelay>0 && --c->triggerDelay==0;
+            const bool triggered=NumberState(*block,"triggered_bit")!=0;
+            if (powered!=triggered) {
+                ApplyBlock(p.dimension,p.x,p.y,p.z,BooleanState(*block,"triggered_bit",powered));
+                if (powered && c->triggerDelay==0) c->triggerDelay=4;
+            }
+            if (!due) continue;
+            const auto destBlock=read(target);
+            if (!destBlock) continue; // no item loss or implicit chunk generation
+            std::vector<int> occupied;
+            for (size_t i=0;i<c->slots.size();++i) if (!c->slots[i].Empty()) occupied.push_back(static_cast<int>(i));
+            if (occupied.empty()) continue;
+            const int slot=occupied[std::uniform_int_distribution<size_t>(0,occupied.size()-1)(worldRng)];
+            ItemStack one=c->slots[static_cast<size_t>(slot)];one.count=1;
+            if (c->kind==container::Dropper) {
+                if (auto* dest=at(target);dest && dest->kind!=14) {
+                    if (insert(*dest,one,1,face^1)) take(*c,slot,1);
+                    continue; // a full container must not cause ejection
+                }
+            }
+            const double dx=kFaces[face][0],dy=kFaces[face][1],dz=kFaces[face][2];
+            const double x=p.x+0.5+dx*0.7,y=p.y+0.5+dy*0.7,z=p.z+0.5+dz*0.7;
+            bool fired=false;
+            if (c->kind==container::Dispenser) {
+                const auto name=ItemName(one.networkId);
+                auto& catalog=BlockCatalog::Instance();
+                auto* world=LoadedWorld(p.dimension);
+                const auto blockName=BlockRegistry::Instance().Name(*destBlock);
+                const bool water=blockName=="minecraft:water"||blockName=="minecraft:flowing_water";
+                const bool lava=blockName=="minecraft:lava"||blockName=="minecraft:flowing_lava";
+                auto replaceWith=[&](std::string_view result){
+                    const auto* item=catalog.ItemByName(std::string(result));if(!item)return false;
+                    take(*c,slot,1);ItemStack returned;returned.networkId=item->networkId;returned.count=1;
+                    auto& src=c->slots[static_cast<size_t>(slot)];
+                    if(src.Empty()){src=returned;src.stackId=NextAutomationStackId();dirty(*c);}
+                    else if(!insert(*c,returned,1,1))SpawnItem(returned,x,y,z,dx*.2,dy*.2+.1,dz*.2,10,p.dimension);
+                    return true;
+                };
+                // Dispenser buckets operate on the block directly in front, not a ray.
+                // Handle source fluids, waterlogged targets and empty positions; blocked
+                // full buckets follow the normal ejection path, as observed in BDS.
+                if(name=="minecraft:bucket"&&world){
+                    if((water||lava)&&NumberState(*destBlock,"liquid_depth",-1)==0){
+                        if(replaceWith(water?"minecraft:water_bucket":"minecraft:lava_bucket")){
+                            ApplyBlock(p.dimension,target.x,target.y,target.z,0);continue;
+                        }
+                    }else if(waterlog::Holds(*destBlock)&&world->GetLiquid(target.x,target.y,target.z)!=0){
+                        if(replaceWith("minecraft:water_bucket")){
+                            SetLiquidAt(p.dimension,target.x,target.y,target.z,0);FluidNeighbourChanged(p.dimension,target.x,target.y,target.z);continue;
+                        }
+                    }
+                }
+                if((name=="minecraft:water_bucket"||name=="minecraft:lava_bucket")&&world){
+                    const bool isWater=name=="minecraft:water_bucket";
+                    const bool waterlogTarget=isWater&&*destBlock!=0&&waterlog::Holds(*destBlock)&&world->GetLiquid(target.x,target.y,target.z)==0;
+                    if(*destBlock==0||waterlogTarget){
+                        const auto id=catalog.Resolve(isWater?"minecraft:water[liquid_depth=0]":"minecraft:lava[liquid_depth=0]");
+                        if(id&&replaceWith("minecraft:bucket")){
+                            if(isWater&&p.dimension==kNether){for(auto* player:PlayersIn(p.dimension))player->PlaySound("Fizz",x,y,z);}
+                            else if(waterlogTarget){SetLiquidAt(p.dimension,target.x,target.y,target.z,waterlog::Water());FluidNeighbourChanged(p.dimension,target.x,target.y,target.z);}
+                            else ApplyBlock(p.dimension,target.x,target.y,target.z,id);
+                            continue;
+                        }
+                    }
+                }
+                if(name=="minecraft:flint_and_steel"){
+                    bool lit=false;
+                    if(blockName=="minecraft:tnt"){
+                        ApplyBlock(p.dimension,target.x,target.y,target.z,0);
+                        MobsIn(p.dimension).SpawnPrimedTnt(target.x+.5,target.y,target.z+.5,80);lit=true;
+                    }else if(*destBlock==0)lit=TryLightPortal(p.dimension,target.x,target.y,target.z)||LightFire(p.dimension,target.x,target.y,target.z);
+                    if(lit){
+                        auto& tool=c->slots[static_cast<size_t>(slot)];const int maximum=MaxDurability(tool.networkId);
+                        if(maximum>0&&++tool.damage>=maximum)take(*c,slot,1);
+                        else {tool.stackId=NextAutomationStackId();dirty(*c);}
+                        for(auto* player:PlayersIn(p.dimension))player->PlaySound("Ignite",x,y,z);
+                    }
+                    continue; // do not eject a failed ignition tool
+                }
+                if(name.ends_with("_spawn_egg")&&!BlockSolid(*destBlock)){
+                    const auto mob=name.substr(0,name.size()-10);
+                    if(MobRegistry::Instance().Find(mob)){
+                        if(MobsIn(p.dimension).Spawn(mob,target.x+.5,target.y,target.z+.5,true))take(*c,slot,1);
+                        continue;
+                    }
+                }
+                int shot=-1;
+                if (name=="minecraft:arrow" && one.meta==0) shot=projectile::Arrow;
+                else if (name=="minecraft:snowball") shot=projectile::Snowball;
+                else if (name=="minecraft:egg") shot=projectile::Egg;
+                else if (name=="minecraft:experience_bottle") shot=projectile::XpBottle;
+                if (shot>=0) {
+                    MobsIn(p.dimension).SpawnProjectile(shot,x,y,z,dx*1.1,dy*1.1,dz*1.1,0,shot==projectile::Arrow);
+                    fired=true;
+                } else if (name=="minecraft:tnt" && !BlockSolid(*destBlock)) {
+                    MobsIn(p.dimension).SpawnPrimedTnt(target.x+0.5,target.y,target.z+0.5,80);fired=true;
+                }
+            }
+            // Generic items are emitted, not inserted, by dispensers. Special
+            // dispenser actions not yet implemented currently use this path.
+            if (!fired) SpawnItem(one,x,y,z,dx*0.2,dy*0.2+0.1,dz*0.2,10,p.dimension);
+            take(*c,slot,1);
+        }
+        for (auto p:changed) if (auto* c=at(p)) PushContainer(*c,true);
+        if (haveHoppers) std::erase_if(itemEntities,[](const ItemEntity& e){return e.stack.Empty();});
     }
 
     void Server::TickContainers() {
         for (auto& [key, c] : containers) {
+            // Do not cook or discard items in an unloaded column.
+            const auto* loaded = LoadedWorld(c.dimension);
+            if (!loaded || !loaded->Column(c.x >> 4, c.z >> 4)) continue;
             if (c.kind == 13) {
                 TickBrewing(c);
                 continue;
@@ -391,10 +735,11 @@ namespace perlite {
                     ItemStack& s = c.slots[i];
                     if (s.Empty() || !lit || ++c.timers[i] < 600)
                         continue;
-                    if (const SmeltRecipe* r = Recipes::Instance().Smelt(ItemName(s.networkId), 3)) {
+                    if (const SmeltRecipe* r = Recipes::Instance().Smelt(ItemName(s.networkId), 3, s.meta)) {
                         ItemStack cooked;
                         cooked.networkId = r->outputId;
-                        cooked.count = 1;
+                        cooked.count = static_cast<uint16_t>(r->outputCount);
+                        cooked.meta = static_cast<uint16_t>(r->outputData);
                         SpawnItem(cooked, c.x + 0.5, c.y + 1.0, c.z + 0.5, 0, 0.1, 0, 10, c.dimension);
                     }
                     s = ItemStack{};
@@ -409,8 +754,10 @@ namespace perlite {
             ItemStack& in = c.slots[0];
             ItemStack& fuel = c.slots[1];
             ItemStack& out = c.slots[2];
-            const SmeltRecipe* recipe = in.Empty() ? nullptr : Recipes::Instance().Smelt(ItemName(in.networkId), station);
-            const bool room = recipe && (out.Empty() || (out.networkId == recipe->outputId &&
+            const SmeltRecipe* recipe = in.Empty() ? nullptr : Recipes::Instance().Smelt(ItemName(in.networkId), station, in.meta);
+            ItemStack expected;
+            if (recipe) { expected.networkId = recipe->outputId; expected.meta = static_cast<uint16_t>(recipe->outputData); expected.count = static_cast<uint16_t>(recipe->outputCount); }
+            const bool room = recipe && (out.Empty() || (out.Same(expected) &&
                                                           out.count + recipe->outputCount <= MaxStack(out.networkId)));
             bool changed = false;
             const bool wasLit = c.burn > 0;
@@ -434,8 +781,7 @@ namespace perlite {
                 if (++c.cook >= cookTime) {
                     c.cook = 0;
                     if (out.Empty()) {
-                        out.networkId = recipe->outputId;
-                        out.count = static_cast<uint16_t>(recipe->outputCount);
+                        out = expected;
                     } else {
                         out.count = static_cast<uint16_t>(out.count + recipe->outputCount);
                     }
@@ -483,6 +829,13 @@ namespace perlite {
                 return "BlastFurnace";
             case 4:
                 return "Smoker";
+            case 13:
+                return "BrewingStand";
+            case 14:
+                return "Campfire";
+            case container::Hopper: return "Hopper";
+            case container::Dropper: return "Dropper";
+            case container::Dispenser: return "Dispenser";
             default:
                 return "";
             }
@@ -499,6 +852,13 @@ namespace perlite {
                 return 3;
             if (id == "Smoker")
                 return 4;
+            if (id == "BrewingStand")
+                return 13;
+            if (id == "Campfire")
+                return 14;
+            if (id == "Hopper") return container::Hopper;
+            if (id == "Dropper") return container::Dropper;
+            if (id == "Dispenser") return container::Dispenser;
             return -1;
         }
     }
@@ -520,16 +880,30 @@ namespace perlite {
             e.SetInt("z", c.z);
             e.SetByte("isMovable", 1);
             e.Set("Items", ItemListToNbt(c.slots));
-            if (c.kind >= 2) {
+            if (c.kind == container::Hopper) e.SetInt("TransferCooldown", c.transferCooldown);
+            if (c.kind >= 2 && c.kind <= 4) {
                 e.SetShort("BurnTime", static_cast<int16_t>(c.burn));
                 e.SetShort("BurnDuration", static_cast<int16_t>(c.burnMax));
                 e.SetShort("CookTime", static_cast<int16_t>(c.cook));
+            } else if (c.kind == 13) {
+                e.SetShort("CookTime", static_cast<int16_t>(c.cook));
+                e.SetShort("FuelAmount", static_cast<int16_t>(c.burn));
+                e.SetShort("FuelTotal", static_cast<int16_t>(c.burnMax));
+            } else if (c.kind == 14) {
+                for (size_t i = 0; i < c.timers.size(); ++i) {
+                    const std::string suffix = std::to_string(i + 1);
+                    e.SetInt("ItemTime" + suffix, c.timers[i]);
+                    if (!c.slots[i].Empty()) e.Set("Item" + suffix, ItemToNbt(c.slots[i], static_cast<int>(i)));
+                }
             }
             byChunk[{c.dimension, c.x >> 4, c.z >> 4}].push_back(std::move(e));
         }
         blockEntityChunks.clear();
         for (auto& [key, list] : byChunk) {
             const auto [dim, cx, cz] = key;
+            // Retain unrelated block actors when saving a container in an imported world.
+            for (auto& saved : storage->LoadBlockEntities(dim, {cx, cz}))
+                if (KindOfBlockEntity(saved.String("id")) < 0) list.push_back(std::move(saved));
             storage->SaveBlockEntities(dim, {cx, cz}, list);
             if (!list.empty())
                 blockEntityChunks.insert(key);
@@ -545,6 +919,9 @@ namespace perlite {
                 continue;
             const int x = static_cast<int>(e.Int("x")), y = static_cast<int>(e.Int("y")),
                       z = static_cast<int>(e.Int("z"));
+            const auto range = RangeOf(dimension);
+            if ((x >> 4) != pos.x || (z >> 4) != pos.z || y < range.minY || y > range.MaxY() ||
+                ContainerKindOf(BlockRegistry::Instance().Name(BlockAt(dimension,x,y,z))) != kind) continue;
             auto [it, fresh] = containers.try_emplace(Key(x, y, z, dimension));
             if (!fresh)
                 continue;
@@ -554,11 +931,19 @@ namespace perlite {
             c.x = x;
             c.y = y;
             c.z = z;
-            c.slots.assign(kind == 13 ? 5 : kind >= 2 ? 3 : 27, ItemStack{});
+            c.slots.assign(container::Slots(kind), ItemStack{});
+            if (kind == container::Hopper) c.transferCooldown = static_cast<int>(std::clamp<int64_t>(e.Int("TransferCooldown"), 0, 8));
             ItemListFromNbt(e.Find("Items"), nullptr, c.slots);
-            c.burn = static_cast<int>(e.Int("BurnTime"));
-            c.burnMax = static_cast<int>(e.Int("BurnDuration"));
-            c.cook = static_cast<int>(e.Int("CookTime"));
+            if (kind == 14) {
+                for (size_t i = 0; i < c.timers.size(); ++i) {
+                    const auto suffix = std::to_string(i + 1);
+                    if (const auto* item = e.Find("Item" + suffix)) ItemFromNbt(*item, nullptr, c.slots[i]);
+                    c.timers[i] = static_cast<int>(std::clamp<int64_t>(e.Int("ItemTime" + suffix), 0, 600));
+                }
+            }
+            c.burn = static_cast<int>(std::clamp<int64_t>(e.Int(kind == 13 ? "FuelAmount" : "BurnTime"), 0, 32767));
+            c.burnMax = static_cast<int>(std::clamp<int64_t>(e.Int(kind == 13 ? "FuelTotal" : "BurnDuration"), 0, 32767));
+            c.cook = static_cast<int>(std::clamp<int64_t>(e.Int("CookTime"), 0, 400));
             c.lit = c.burn > 0;
             blockEntityChunks.insert({dimension, pos.x, pos.z});
         }
@@ -767,6 +1152,7 @@ namespace perlite {
             c.cook = 0;
             changed = true;
         }
+        if (changed) redstone.Notify({c.dimension,c.x,c.y,c.z});
         for (Session* s : PlayersIn(c.dimension)) {
             if (s->openContainer != Key(c.x, c.y, c.z, c.dimension))
                 continue;

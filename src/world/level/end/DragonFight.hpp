@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <chrono>
 #include <map>
 #include <set>
 #include <string>
@@ -60,7 +61,7 @@ namespace perlite {
         void TickGatewayTrips();
         void SendThrough(Session& who, const std::array<int, 3>& gate, const std::array<int, 3>& to);
         int Top(int x, int z) const;
-        bool ChunksReady(int x0, int z0, int x1, int z1);
+        bool ChunksReady(int x0, int z0, int x1, int z1, bool urgent = false);
 
         Server& server;
         std::string directory;
@@ -88,7 +89,8 @@ namespace perlite {
         struct Trip {
             uint64_t player = 0;
             std::array<int, 3> gateway{};
-            int stage = 0, ticks = 0;
+            int stage = 0;
+            std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
             double ex = 0, ez = 0;      // the chosen exit column
             std::array<int, 3> island{}; // where the player lands
         };

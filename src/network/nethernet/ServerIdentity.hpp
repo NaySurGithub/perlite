@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -20,6 +21,8 @@ namespace perlite::nethernet {
         bool LoadOrCreate(const std::string& path, std::string& note);
         // SHA-256 of the public key, for publishing out of band.
         std::string Fingerprint() const;
+        // First eight bytes of SHA-256(SPKI DER), interpreted in network byte order.
+        uint64_t NetworkId() const;
         std::string Token() const;
         std::string SignDetached(const std::string& payload) const;
         std::string AnswerIdentity(const std::string& algorithm, const std::string& digest) const;

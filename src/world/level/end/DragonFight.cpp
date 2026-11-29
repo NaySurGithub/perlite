@@ -104,13 +104,13 @@ namespace perlite {
         return 0;
     }
 
-    bool DragonFight::ChunksReady(int x0, int z0, int x1, int z1) {
+    bool DragonFight::ChunksReady(int x0, int z0, int x1, int z1, bool priority) {
         ChunkManager& end = server.World(kEnd);
         bool ready = true;
         for (int cx = x0 >> 4; cx <= x1 >> 4; cx++)
             for (int cz = z0 >> 4; cz <= z1 >> 4; cz++)
                 if (!end.Peek({cx, cz})) {
-                    end.Request({cx, cz});
+                    end.Request({cx, cz}, priority);
                     ready = false;
                 }
         return ready;
@@ -603,7 +603,11 @@ namespace perlite {
         for (auto it = trips.begin(); it != trips.end();) {
             Trip& t = *it;
             Session* who = server.FindSession(t.player);
-            if (!who || who->DimensionId() != kEnd || ++t.ticks > 600) {
+            if (!who || who->DimensionId() != kEnd ||
+                std::hypot(who->X() - (t.gateway[0] + .5), who->Z() - (t.gateway[2] + .5)) > 2.0 ||
+                std::abs(who->Y() - 1.62 - t.gateway[1]) > 3.0 ||
+                std::chrono::steady_clock::now() - t.started > std::chrono::seconds(60)) {
+                if (who && who->DimensionId() == kEnd) who->portalCooldown = 0;
                 it = trips.erase(it);
                 continue;
             }
@@ -628,7 +632,7 @@ namespace perlite {
                     continue;
                 }
                 const auto to = exit->second;
-                if (!ChunksReady(to[0] - 16, to[2] - 16, to[0] + 16, to[2] + 16)) {
+                if (!ChunksReady(to[0] - 16, to[2] - 16, to[0] + 16, to[2] + 16, true)) {
                     ++it;
                     continue;
                 }
@@ -644,7 +648,7 @@ namespace perlite {
                     const double px = dx * (1024.0 + 16.0 * k), pz = dz * (1024.0 + 16.0 * k);
                     const ChunkPos p{static_cast<int>(std::floor(px)) >> 4, static_cast<int>(std::floor(pz)) >> 4};
                     if (!end.Peek(p)) {
-                        end.Request(p);
+                        end.Request(p, true);
                         ready = false;
                     }
                 }
@@ -662,7 +666,7 @@ namespace perlite {
                 t.stage = 1;
             }
             const int cx = static_cast<int>(std::floor(t.ex)) >> 4, cz = static_cast<int>(std::floor(t.ez)) >> 4;
-            if (!ChunksReady(cx * 16 - 16, cz * 16 - 16, cx * 16 + 31, cz * 16 + 31)) {
+            if (!ChunksReady(cx * 16 - 16, cz * 16 - 16, cx * 16 + 31, cz * 16 + 31, true)) {
                 ++it;
                 continue;
             }

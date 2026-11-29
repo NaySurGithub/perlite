@@ -21,10 +21,12 @@ namespace perlite {
         int32_t repairCost = 0; // what earlier anvil work adds to the next
         std::vector<std::pair<std::string, int32_t>> patterns; // banner patterns: code and colour
         std::string trimPattern, trimMaterial;                 // armour trim
+        // Uninterpreted item tag fields, stored as little-endian NBT; preserve on copies and upgrades.
+        std::vector<uint8_t> extraNbt;
         bool Empty() const { return networkId == 0 || count == 0; }
         bool Same(const ItemStack& o) const {
             return networkId == o.networkId && damage == o.damage && enchants == o.enchants && meta == o.meta && name == o.name &&
-                   repairCost == o.repairCost && patterns == o.patterns && trimPattern == o.trimPattern && trimMaterial == o.trimMaterial;
+                   repairCost == o.repairCost && patterns == o.patterns && trimPattern == o.trimPattern && trimMaterial == o.trimMaterial && extraNbt == o.extraNbt;
         }
         int Enchant(int id) const {
             for (const auto& [e, level] : enchants)
@@ -91,6 +93,7 @@ namespace perlite {
         std::vector<ItemStack> dropped;
         int levelsSpent = 0;
         bool enchanted = false;
+        bool inventoryRefresh = false;
     };
 
     // The stations' rules (Stations.cpp).

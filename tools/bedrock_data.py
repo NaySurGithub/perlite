@@ -128,7 +128,8 @@ def convert_items(items, out):
     for item in items:
         name = "minecraft:" + item["name"]
         version = VERSIONS.get(item.get("version", "none"), 2)
-        palette.append([name, int(item["id"]), version, 1 if item.get("componentBased") else 0])
+        palette.append([name, int(item["id"]), version, 1 if item.get("componentBased") else 0,
+                        int(item.get("stackSize", 64)), int(item.get("maxDurability", 0))])
         nbt = item.get("nbt")
         if nbt and nbt.get("value"):
             components.append((name, root(nbt["value"])))

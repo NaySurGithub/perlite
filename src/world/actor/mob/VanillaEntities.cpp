@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <cmath>
+#include <optional>
 
 namespace perlite {
     namespace fs = std::filesystem;
@@ -105,6 +107,96 @@ namespace perlite {
             return p;
         }
 
+        // Evaluate only player-family predicates. Unsupported predicates stay unknown,
+        // so conditional goals are not accidentally promoted into unconditional targets.
+        std::optional<bool> PlayerFilter(const json::Value& f) {
+            if (!f.IsObject()) return {};
+            if (f["test"].String() == "is_family") {
+                const auto& subject = f["subject"];
+                if (subject.String() != "other" && subject.Int(-1) != 1) return {};
+                if (!f["value"].IsString()) return {};
+                bool player = f["value"].text == "player";
+                // Only infer the player family positively, not every other family.
+                // E.g. players are also members of the mob family in some predicates.
+                const auto& op=f["operator"];
+                const auto text=op.String("==");
+                if (op.kind == json::Value::Kind::Number && op.Int() != 0) return {};
+                if (text != "==" && text != "equals") return {};
+                if (player) return true;
+                return {};
+            }
+            for (const char* key : {"any_of","OR","all_of","AND"}) {
+                const auto& children = f[key];
+                if (!children.IsArray() || children.items.empty()) continue;
+                const bool any = std::string_view(key)=="any_of" || std::string_view(key)=="OR";
+                bool unknown=false;
+                for (const auto& child : children.items) {
+                    auto match=PlayerFilter(child);
+                    if (!match) unknown=true;
+                    else if (*match==any) return any;
+                }
+                if (unknown) return {};
+                return !any;
+            }
+            return {};
+        }
+        int Ticks(double seconds) {
+            return std::isfinite(seconds) && seconds >= 0 && seconds <= 3600 ? static_cast<int>(std::lround(seconds*20)) : 0;
+        }
+        VanillaRangedAttack Ranged(const json::Value& v) {
+            VanillaRangedAttack r;
+            if (!v.IsObject() || v.members.contains("burst_shots") || v.members.contains("charge_shoot_trigger")) return r;
+            double radius=v["attack_radius"].Number(v["attack_range"]["max"].Number());
+            if (radius>0 && radius<=128) r.radius=static_cast<float>(radius);
+            const auto& interval=v["attack_interval"];
+            const auto& min=interval.IsObject()?interval["min"]:interval.IsNull()?v["attack_interval_min"]:interval;
+            const auto& max=interval.IsObject()?interval["max"]:interval.IsNull()?v["attack_interval_max"]:interval;
+            if(min.kind==json::Value::Kind::Number && max.kind==json::Value::Kind::Number) {
+                r.minTicks=Ticks(min.Number());r.maxTicks=Ticks(max.Number());
+                if(r.minTicks<=0 || r.maxTicks<r.minTicks) r.minTicks=r.maxTicks=0;
+            }
+            return r;
+        }
+        VanillaBrain ReadBrain(const json::Value& entity) {
+            VanillaBrain b;
+            const auto& base=entity["components"];
+            const auto& target=base["minecraft:behavior.nearest_attackable_target"];
+            for(const auto& type:target["entity_types"].items) {
+                auto match=PlayerFilter(type["filters"]);
+                if(!match || !*match) continue;
+                double radius=type["max_dist"].Number(target["within_radius"].Number());
+                if(radius>0 && radius<=128) b.playerRange=static_cast<float>(radius);
+                b.mustSee=type["must_see"].Bool(target["must_see"].Bool(true));
+                if(target["must_see_forget_duration"].kind==json::Value::Kind::Number)
+                    b.forgetTicks=Ticks(target["must_see_forget_duration"].Number());
+                break;
+            }
+            const auto& stroll=base["minecraft:behavior.random_stroll"];
+            double speed=stroll["speed_multiplier"].Number(1);
+            if(speed>0 && speed<=4) b.strollSpeed=static_cast<float>(speed);
+            int64_t interval=stroll["interval"].Int();
+            if(interval>0 && interval<=72000) b.strollInterval=static_cast<int>(interval);
+            b.ranged=Ranged(base["minecraft:behavior.ranged_attack"]);
+            const auto& groups=entity["component_groups"];
+            // These named groups are the standard skeleton family difficulty modes.
+            const std::string id=entity["description"]["identifier"].String();
+            const auto& melee=base["minecraft:behavior.melee_attack"];
+            auto bounded=[](double value,double lo,double hi,double fallback){return std::isfinite(value)&&value>=lo&&value<=hi?value:fallback;};
+            b.meleeReach=static_cast<float>(bounded(melee["reach_multiplier"].Number(1),0,5,1));
+            b.meleeSpeed=static_cast<float>(bounded(melee["speed_multiplier"].Number(1),0.1,4,1));
+            const int cooldown=Ticks(melee["cooldown_time"].Number(1));if(cooldown>0)b.meleeCooldown=cooldown;
+            const auto& swell=base["minecraft:behavior.swell"];
+            b.swellStart=static_cast<float>(bounded(swell["start_distance"].Number(2.5),0.1,16,2.5));
+            b.swellStop=static_cast<float>(bounded(swell["stop_distance"].Number(6),b.swellStart,32,6));
+            if(id=="minecraft:creeper"){const int fuse=Ticks(groups["minecraft:exploding"]["minecraft:explode"]["fuse_length"].Number(1.5));if(fuse>0)b.fuseTicks=fuse;}
+            if(id=="minecraft:skeleton" || id=="minecraft:stray" || id=="minecraft:bogged" || id=="minecraft:parched") {
+                auto normal=Ranged(groups["minecraft:ranged_attack"]["minecraft:behavior.ranged_attack"]);
+                if(normal.radius || normal.minTicks) b.ranged=normal;
+                b.hardRanged=Ranged(groups["minecraft:ranged_attack_hard"]["minecraft:behavior.ranged_attack"]);
+            }
+            return b;
+        }
+
         bool Contains(const std::string& haystack, const char* needle) {
             return haystack.find(needle) != std::string::npos;
         }
@@ -127,6 +219,7 @@ namespace perlite {
         if (out.identifier.empty())
             return false;
 
+        out.brain = ReadBrain(entity);
         const Parts base = Read(entity["components"]);
         Parts adult = base, baby;
         bool haveBaby = false;

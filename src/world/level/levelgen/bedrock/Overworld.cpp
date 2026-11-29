@@ -1,18 +1,22 @@
 #include "world/level/levelgen/bedrock/Overworld.hpp"
 
 #include "server/VanillaPack.hpp"
+#include "common/Log.hpp"
 #include "world/level/levelgen/bedrock/Spawn.hpp"
 #include "world/level/levelgen/vanilla/BiomeData.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
 namespace perlite::bedrock {
+    namespace { uint8_t TableIndexOf(int biomeId); }
 
     std::string PackFolder(const ServerConfig& config) {
-        if (const char* env = std::getenv("PERLITE_VANILLA_PACK"); env && *env)
-            return env;
-        return vanillapack::Ensure(config.vanillaPackDir.empty() ? config.dataDir : config.vanillaPackDir, true);
+        if (config.vanillaPackResolved)
+            return config.resolvedVanillaPack;
+        return vanillapack::Ensure(config.vanillaPackDir.empty() ? config.dataDir : config.vanillaPackDir,
+                                   config.downloadVanillaPack || config.downloadStructures);
     }
 
     struct OverworldBackend::Caches {
@@ -40,6 +44,7 @@ namespace perlite::bedrock {
         std::unique_ptr<OverworldBackend> b(new OverworldBackend());
         b->seed = static_cast<int64_t>(config.seed);
         b->pack = pack;
+        b->spawnRules = std::make_unique<SpawnRules>(*pack);
         Xoroshiro random(b->seed);
         const PositionalFactory factory = random.ForkPositional();
         OverworldSettings settings = OverworldSettings::For(Preset::Default);
@@ -50,6 +55,20 @@ namespace perlite::bedrock {
         b->carvers = std::make_unique<Carvers>(static_cast<uint32_t>(LevelSeed32(b->seed)));
         b->caches = std::make_unique<Caches>();
         (void)BiomeTree::Overworld();
+        b->features = std::make_unique<FeatureDecorator>(b->seed, *pack);
+        LogInfo("Bedrock feature rules: " + std::to_string(b->FeatureRuleCount()) + " supported, " +
+                std::to_string(b->UnsupportedFeatureRuleCount()) + " unsupported");
+        if (config.generateStructures) {
+            auto store = structure::TemplateStore::Find(config.structurePack.empty() ? folder : config.structurePack,
+                                                       config.dataDir);
+            structure::WorldProbe probe;
+            probe.seed = b->seed;
+            auto* self = b.get();
+            probe.ground = [self](int x, int z) { return self->GroundAt(x,z); };
+            probe.surface = [self](int x, int z) { return std::max(self->GroundAt(x,z), kSeaLevel + 1); };
+            probe.biome = [self](int x, int y, int z) { return TableIndexOf(self->BiomeAt(x,y,z)); };
+            b->structures = std::make_unique<structure::StructureGenerator>(std::move(store), std::move(probe));
+        }
         return b;
     }
 
@@ -67,6 +86,11 @@ namespace perlite::bedrock {
             shard.surface.clear();
         shard.surface.emplace(key, static_cast<int16_t>(v));
         return v;
+    }
+
+    int OverworldBackend::GroundAt(int x, int z) const {
+        const int y = PreliminarySurface(x >> 2, z >> 2);
+        return y == kSurfaceNotFound ? kSeaLevel : std::clamp(y + 1, kMinY + 1, kMinY + kHeight - 1);
     }
 
     std::shared_ptr<const CornerColumns> OverworldBackend::Corners(int cx, int cz) const {
@@ -146,7 +170,7 @@ namespace perlite::bedrock {
     }
 
     void OverworldBackend::Generate(std::span<const ChunkPos> positions, std::span<ChunkColumn> out) {
-        for (size_t i = 0; i < positions.size(); i++) {
+        for (size_t i = 0; i < std::min(positions.size(), out.size()); i++) {
             BiomeVolume volume;
             const ProtoChunk chunk = Build(positions[i].x, positions[i].z, &volume);
             ChunkColumn& col = out[i];
@@ -186,6 +210,48 @@ namespace perlite::bedrock {
                 }
             col.generatedNow = true;
         }
+    }
+
+    void OverworldBackend::Decorate(ChunkPos pos, const ChunkColumn* const region[], ChunkColumn& out) const {
+        if (features) features->Decorate(pos, region, out);
+        // Template blocks take precedence over features replayed from raw terrain.
+        if (structures) structures->Place(pos.x,pos.z,out);
+    }
+
+    bool OverworldBackend::LocateStructure(const std::string& type, int fromX, int fromZ, int radius,
+                                           int& x, int& z, bool& available) {
+        available = structures != nullptr;
+        return structures && structures->Locate(type,fromX,fromZ,radius,x,z);
+    }
+
+    bool OverworldBackend::LocateBiome(int biome, int fromX, int fromZ, int radius,
+                                       const std::atomic<bool>& cancel, int& x, int& y, int& z) {
+        if (biome < 0 || biome >= vanilla::kBiomeCount || radius < 0) return false;
+        const int index = BiomeByName(vanilla::kBiomes[biome].bedrock);
+        if (index < 0 || !kBiomeTable[index].generated) return false;
+        const int id = kBiomeTable[index].id;
+        const std::string_view name = kBiomeTable[index].name;
+        const bool cave = name == "lush_caves" || name == "dripstone_caves" || name == "deep_dark";
+        constexpr int step=32;
+        for(int r=0; r<=radius/step; ++r) {
+            auto check=[&](int dx,int dz) {
+                const int px=fromX+dx*step,pz=fromZ+dz*step;
+                if (cancel.load(std::memory_order_relaxed)) return false;
+                if (cave) {
+                    for(int py : {-48,-32,-16,0,16,32,48}) if(BiomeAt(px,py,pz)==id) {
+                        x=px;y=py;z=pz;return true;
+                    }
+                } else {
+                    const int py=std::max(GroundAt(px,pz),kSeaLevel);
+                    if(BiomeAt(px,py,pz)==id) {x=px;y=py;z=pz;return true;}
+                }
+                return false;
+            };
+            if (cancel.load(std::memory_order_relaxed)) return false;
+            for(int i=-r;i<=r;++i) if(check(i,-r) || (r&&check(i,r))) return true;
+            for(int i=1-r;i<r;++i) if(check(-r,i)||check(r,i)) return true;
+        }
+        return false;
     }
 
     bool OverworldBackend::FindSpawn(int& x, int& y, int& z) {

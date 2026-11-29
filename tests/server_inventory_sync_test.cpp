@@ -75,7 +75,7 @@ int main() {
     alice.Settle(4);
     std::printf("after eating: dirt %d bread %d\n", a->Inventory().main[0].count, a->Inventory().main[1].count);
     CHECK(a->Inventory().main[0].count == 4);
-    // A plant goes when the block under it does; a door opens by hand, both halves together.
+    // A plant goes when the block under it does; a door opens by hand using the lower-half state.
     {
         const int gx = static_cast<int>(a->X()) + 4, gz = static_cast<int>(a->Z());
         server.SetBlock(gx, surface + 1, gz, "minecraft:short_grass");
@@ -104,7 +104,7 @@ int main() {
                     return std::get<bool>(v);
             return false;
         };
-        CHECK(openBit(surface + 1) && openBit(surface + 2));
+        CHECK(openBit(surface + 1) && !openBit(surface + 2));
         CHECK(BlockRegistry::Instance().Name(server.BlockAt(0, dx, surface + 2, dz)) == "minecraft:wooden_door");
         CHECK(server.UseBlock(*a, dx, surface + 1, dz));
         alice.Settle(2);

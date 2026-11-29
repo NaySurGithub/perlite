@@ -43,8 +43,11 @@ namespace perlite {
             // What the world was made with stays with it: a flat world reopened keeps generating flat chunks.
             if (info.generator == 2)
                 config.generator = "flat";
-            else if (config.generator == "flat")
-                config.generator = "vanilla";
+            else {
+                if (info.perliteGenerator == "vanilla")
+                    LogWarn("World contains legacy Java-derived chunks; new chunks use Bedrock terrain. Back up the world before exploring new areas.");
+                config.generator = "bedrock";
+            }
             config.generateStructures = info.generateStructures;
             // Hardcore is chosen when a world is made and stays with it, on dedicated servers too.
             config.hardcore = info.hardcore;
@@ -127,6 +130,7 @@ namespace perlite {
         info.gameType = config.gameMode;
         info.difficulty = config.difficulty;
         info.generator = config.generator == "flat" ? 2 : 1;
+        info.perliteGenerator = config.generator;
         info.commandsEnabled = config.allowCheats;
         info.hardcore = config.hardcore;
         if (config.generator == "flat") {

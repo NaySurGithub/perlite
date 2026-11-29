@@ -50,7 +50,8 @@ namespace perlite {
         c.lanDiscovery = root["lan_discovery"].Bool(c.lanDiscovery);
         c.maxThreads = static_cast<decltype(c.maxThreads)>(
             std::clamp<int64_t>(root["max_threads"].Int(static_cast<int64_t>(c.maxThreads)), 0, 256));
-        c.nethernet = root["nethernet"].Bool(c.nethernet);
+        // A legacy nethernet=false setting must not silently start a public server without networking.
+        c.nethernet = true;
         c.port = static_cast<uint16_t>(std::clamp<int64_t>(root["port"].Int(c.port), 1, 65535));
         c.bindAddress = root["bind_address"].String(c.bindAddress);
         for (const json::Value& s : root["ice_servers"].items)
@@ -296,7 +297,7 @@ namespace perlite {
              "Download the latest Bedrock Dedicated Server from minecraft.net on first start and keep only its vanilla "
              "behavior packs (mobs, block shapes, recipes, structures, loot); the Minecraft EULA applies: "
              "https://www.minecraft.net/eula."},
-            {"perlite-generator", "vanilla", "Terrain for new chunks: vanilla or flat."},
+            {"perlite-generator", "bedrock", "Terrain for new chunks: bedrock or flat (legacy vanilla maps to bedrock)."},
             {"perlite-flat-layers", "minecraft:bedrock*1,minecraft:dirt*2,minecraft:grass_block*1",
              "Layers of a flat world, bottom up: block*count separated by commas."},
             {"perlite-plugin-dir", "", "Folder with plugins. Empty uses plugins/ in the data folder."},
@@ -572,7 +573,7 @@ namespace perlite {
             return true;
         }
         if (key == "perlite-generator") {
-            generator = lower;
+            generator = lower == "vanilla" ? "bedrock" : lower;
             return true;
         }
         if (key == "perlite-terrain-backend")

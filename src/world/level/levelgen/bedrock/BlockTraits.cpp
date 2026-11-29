@@ -671,6 +671,60 @@ namespace perlite::bedrock {
         return Fluid::None;
     }
 
+    BlockId RotateBlock(BlockId id, int turns) {
+        turns = ((turns % 4) + 4) % 4;
+        if (!turns) return id;
+        const auto& entry=Blocks::Get().Entry(id);
+        const auto& catalog=BlockCatalog::Instance();
+        constexpr std::array<std::string_view,4> names={"north","east","south","west"};
+        auto rotateName=[&](std::string_view value)->std::string {
+            for(int i=0;i<4;++i)if(value==names[i])return std::string(names[(i+turns)%4]);
+            return std::string(value);
+        };
+        auto rotateDir=[&](Direction d){
+            for(int i=0;i<4;++i)if(DirectionName(d)==names[i]) {
+                for(auto target:kAllDirections)if(DirectionName(target)==names[(i+turns)%4])return target;
+            }return d;
+        };
+        auto states=entry.states;
+        for(auto& [key,value]:states) {
+            if(auto* text=std::get_if<std::string>(&value)) {
+                if(key=="minecraft:cardinal_direction"||key=="minecraft:facing_direction"||key=="torch_facing_direction")*text=rotateName(*text);
+                else if(key=="pillar_axis"||key=="portal_axis") {if(turns%2&&(*text=="x"||*text=="z"))*text=*text=="x"?"z":"x";}
+                else if(key=="lever_direction") {
+                    if(text->ends_with("_east_west")||text->ends_with("_north_south")) {
+                        if(turns%2)*text=text->substr(0,text->find('_'))+(text->ends_with("_east_west")?"_north_south":"_east_west");
+                    }else *text=rotateName(*text);
+                }else if(key=="orientation") {
+                    if(auto split=text->find('_');split!=std::string::npos)*text=rotateName(text->substr(0,split))+"_"+rotateName(text->substr(split+1));
+                }
+            }
+            if(auto* n=std::get_if<int32_t>(&value)) {
+                if(key=="facing_direction"&&*n>=0&&*n<6)*n=static_cast<int32_t>(rotateDir(static_cast<Direction>(*n)));
+                else if(key=="ground_sign_direction"|| (key=="direction"&&entry.name=="minecraft:chalkboard"))*n=(*n+4*turns)&15;
+                else if(key=="direction"&&*n>=0&&*n<=3&&!entry.name.ends_with("trapdoor"))*n=(*n+turns)&3;
+                else if((key=="weirdo_direction"||(key=="direction"&&entry.name.ends_with("trapdoor")))&&*n>=0&&*n<4) {
+                    constexpr int map[4]={2,3,1,0};for(int i=0;i<turns;++i)*n=map[*n];
+                }else if(key=="rail_direction"&&*n>=0&&*n<10){
+                    constexpr int map[10]={1,0,5,4,2,3,7,8,9,6};for(int i=0;i<turns;++i)*n=map[*n];
+                }else if(key=="coral_direction"&&*n>=0&&*n<4){
+                    constexpr int map[4]={2,3,1,0};for(int i=0;i<turns;++i)*n=map[*n];
+                }else if(key=="coral_fan_direction"&&turns%2)*n^=1;
+                else if(key=="vine_direction_bits"||key=="multi_face_direction_bits") {
+                    const bool vine=key=="vine_direction_bits";int mask=0;
+                    for(auto d:kAllDirections){const auto bit=vine?VineBit(d):MultifaceBit(d);if(*n&bit)mask|=vine?VineBit(rotateDir(d)):MultifaceBit(rotateDir(d));}*n=mask;
+                }
+            }
+            // Connection states are keyed by direction rather than valued by it.
+            for(auto prefix:{std::string_view("minecraft:connection_"),std::string_view("wall_connection_type_"),std::string_view("redstone_"),std::string_view("pale_moss_carpet_side_")})
+                if(key.starts_with(prefix)) {auto side=std::string_view(key).substr(prefix.size());if(std::ranges::find(names,side)!=names.end())key=std::string(prefix)+rotateName(side);break;}
+        }
+        std::ranges::sort(states,{},[](const auto& e){return e.first;});
+        const auto hash=BlockNetworkHash(entry.name,states);
+        if(!catalog.KnownHash(hash))return id; // Never invent a non-existent palette state.
+        return static_cast<BlockId>(catalog.RegistryId(hash)|(id&kFloodedBit));
+    }
+
     Direction CoralFanFacing(BlockId fan) {
         switch (Blocks::Get().Int(fan, "coral_direction").value_or(0)) {
         case 1:

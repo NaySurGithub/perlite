@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include "world/level/chunk/ChunkManager.hpp"
 #include "world/level/block/Waterlog.hpp"
+#include "world/level/block/PistonArm.hpp"
 
 #include <climits>
 #include "world/level/storage/WorldStorage.hpp"
@@ -208,7 +209,7 @@ namespace perlite {
     // Called with the mutex held. Picks up to `take` queued chunks nearest a viewer and drops those out
     // of every viewer's reach. False when there are no viewers (the caller then takes the oldest).
     bool ChunkManager::TakeNearest(std::vector<ChunkPos>& batch, size_t take) {
-        if (viewers.empty())
+        if (viewers.empty() && urgent.empty())
             return false;
         constexpr int kMargin = 2;
         const auto distance = [&](const ChunkPos& p) {
@@ -225,7 +226,7 @@ namespace perlite {
         std::vector<std::pair<int, ChunkPos>> keep;
         keep.reserve(queue.size());
         for (const ChunkPos& p : queue) {
-            const int d = pinned.contains(p) ? -1 : distance(p);
+            const int d = urgent.contains(p) ? -2 : pinned.contains(p) ? -1 : viewers.empty() ? 0 : distance(p);
             if (d == INT_MAX)
                 dropped.push_back(p);
             else
@@ -256,12 +257,13 @@ namespace perlite {
         return nullptr;
     }
 
-    std::shared_ptr<ChunkEntry> ChunkManager::Request(ChunkPos pos) {
+    std::shared_ptr<ChunkEntry> ChunkManager::Request(ChunkPos pos, bool priority) {
         if (const auto it = chunks.find(pos); it != chunks.end())
             return it->second;
         {
             std::lock_guard lock(mutex);
             pinned.insert(pos);
+            if (priority) urgent.insert(pos);
         }
         return Get(pos);
     }
@@ -278,8 +280,10 @@ namespace perlite {
             std::lock_guard lock(mutex);
             ready.swap(done);
             gone.swap(dropped);
-            for (const auto& r : ready)
+            for (const auto& r : ready) {
                 pinned.erase(r.first);
+                urgent.erase(r.first);
+            }
         }
         for (const ChunkPos& pos : gone)
             requested.erase(pos);
@@ -298,11 +302,8 @@ namespace perlite {
     std::shared_ptr<ChunkEntry> ChunkManager::Load(ChunkPos pos) {
         if (const auto it = chunks.find(pos); it != chunks.end())
             return it->second;
-        {
-            std::lock_guard lock(mutex);
-            pinned.insert(pos);
-        }
         if (!backend->ThreadSafe()) {
+            Request(pos, true);
             const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             while (std::chrono::steady_clock::now() < until) {
                 Get(pos);
@@ -347,7 +348,8 @@ namespace perlite {
         if (entry.payloadVersion != entry.column.version) {
             entry.payload.clear();
             entry.column.EncodeNetwork(entry.payload, dimension);
-            entry.column.AppendBlockActors(entry.payload, pos.x, pos.z, dimension);
+            AppendBlockActorsWithLookup(entry.column,entry.payload,pos.x,pos.z,dimension,
+                [this](int x,int y,int z){return GetBlock(x,y,z);});
             entry.payloadVersion = entry.column.version;
         }
         return entry.payload;

@@ -142,12 +142,14 @@ namespace {
         info.spawnY = 70;
         info.spawnZ = 99;
         info.time = 13000;
+        info.perliteGenerator = "bedrock";
         info.boolRules = {{"dodaylightcycle", false}};
         info.intRules = {{"randomtickspeed", 7}};
         LevelInfo back;
         CHECK(WorldStorage::ParseLevelDat(WorldStorage::LevelDat(info), back));
         CHECK(back.name == info.name && back.seed == info.seed && back.spawnX == -12 && back.spawnZ == 99 &&
               back.time == 13000);
+        CHECK(back.perliteGenerator == "bedrock");
         bool cycle = true;
         for (const auto& [k, v] : back.boolRules)
             if (k == "dodaylightcycle")
@@ -217,6 +219,20 @@ int main() {
                 server.SyncContainer(*s);
             }
             server.CloseContainer(*s);
+            const auto* wart = BlockCatalog::Instance().ItemByName("minecraft:nether_wart");
+            const auto* potion = BlockCatalog::Instance().ItemByName("minecraft:potion");
+            const auto* blaze = BlockCatalog::Instance().ItemByName("minecraft:blaze_powder");
+            CHECK(wart && potion && blaze);
+            server.SetBlockIn(kOverworld, 12, -40, 21, BlockCatalog::Instance().DefaultBlock("minecraft:brewing_stand"));
+            CHECK(server.UseBlock(*s, 12, -40, 21));
+            if (wart && potion && blaze && s->Inventory().container.size() == 5) {
+                auto& slots = s->Inventory().container;
+                slots[0] = s->Inventory().MakeStack(wart->networkId, 2);
+                slots[1] = s->Inventory().MakeStack(potion->networkId, 1);
+                slots[4] = s->Inventory().MakeStack(blaze->networkId, 2);
+                server.SyncContainer(*s);
+            }
+            server.CloseContainer(*s);
         }
         steve.Leave();
         server.Stop();
@@ -252,6 +268,13 @@ int main() {
             CHECK(s->Inventory().container.size() == 27 && diamond &&
                   s->Inventory().container[4].networkId == diamond->networkId &&
                   s->Inventory().container[4].count == 7);
+            server.CloseContainer(*s);
+            CHECK(server.UseBlock(*s, 12, -40, 21));
+            const auto& brew = s->Inventory().container;
+            const auto* wart = BlockCatalog::Instance().ItemByName("minecraft:nether_wart");
+            const auto* potion = BlockCatalog::Instance().ItemByName("minecraft:potion");
+            CHECK(brew.size() == 5 && wart && potion && brew[0].networkId == wart->networkId &&
+                  brew[0].count == 2 && brew[1].networkId == potion->networkId && brew[1].count == 1);
             server.CloseContainer(*s);
         }
         CHECK(steve.start && std::abs(steve.start->playerPosition.x - 10.5f) < 0.01f);

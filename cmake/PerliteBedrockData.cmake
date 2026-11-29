@@ -8,6 +8,9 @@ set(_perlite_md_files
     "items.json|9f9754125015a95a48b97cc82fb7e642f6b1c492fe406c1722a08c6fa541a243"
     "blocks.json|4591c34c981b1a4f4845e1d06959cf40e6499c7504f6c0e23fb800fd9d66d3e9")
 
+if(NOT PERLITE_MINECRAFT_DATA_DIR AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../vendor/minecraft-data/items.json" AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../vendor/minecraft-data/blocks.json")
+    set(PERLITE_MINECRAFT_DATA_DIR "${CMAKE_CURRENT_LIST_DIR}/../vendor/minecraft-data")
+endif()
 if(PERLITE_MINECRAFT_DATA_DIR)
     get_filename_component(_perlite_md_dir "${PERLITE_MINECRAFT_DATA_DIR}" ABSOLUTE)
 else()
@@ -45,6 +48,20 @@ else()
         file(RENAME "${target}.part" "${target}")
     endforeach()
 endif()
+
+# Verify local data too: a wrong catalog version can silently corrupt packet IDs.
+foreach(entry IN LISTS _perlite_md_files)
+    string(REPLACE "|" ";" parts "${entry}")
+    list(GET parts 0 file)
+    list(GET parts 1 hash)
+    if(NOT EXISTS "${_perlite_md_dir}/${file}")
+        message(FATAL_ERROR "perlite: missing pinned Bedrock data: ${_perlite_md_dir}/${file}")
+    endif()
+    file(SHA256 "${_perlite_md_dir}/${file}" have)
+    if(NOT have STREQUAL hash)
+        message(FATAL_ERROR "perlite: Bedrock data SHA256 mismatch for ${file}; expected minecraft-data ${PERLITE_MINECRAFT_DATA_COMMIT}, version ${PERLITE_MINECRAFT_DATA_VERSION}")
+    endif()
+endforeach()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(PERLITE_BEDROCK_DIR "${CMAKE_CURRENT_BINARY_DIR}/bedrock")

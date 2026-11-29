@@ -61,10 +61,14 @@ namespace {
 }
 
 int main() {
+    if (!std::getenv("PERLITE_VANILLA_PACK")) {
+        std::printf("server_world_switch_test: skipped (set PERLITE_VANILLA_PACK to a local BDS pack)\n");
+        return 77;
+    }
     const int64_t seed = 6618995517318049792LL;
-    const Look first = Play("vanilla", seed);
+    const Look first = Play("bedrock", seed);
     (void)Play("flat", 99);
-    (void)Play("vanilla", 4242);
+    (void)Play("bedrock", 4242);
     const Look again = Play("vanilla", seed);
     size_t diff = 0;
     for (size_t i = 0; i < first.blocks.size() && i < again.blocks.size(); i++)

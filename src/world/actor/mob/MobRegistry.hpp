@@ -27,6 +27,7 @@ namespace perlite {
         MobCategory category = MobCategory::Passive;
         std::unique_ptr<MobBehavior> behavior;
         std::vector<VanillaSize> sizes; // size classes from the behavior pack (slime, magma cube)
+        VanillaBrain brain;
         std::vector<int> variants;      // appearance variants picked at spawn (rabbit coats)
     };
 

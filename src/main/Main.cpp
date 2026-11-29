@@ -129,6 +129,8 @@ int main(int argc, char** argv) {
             LogWarn("Could not write " + propsPath + "; starting with the default settings");
     }
     config.dataDir = dir;
+    config.nethernet = true;
+    config.loopbackOnly = false;
 
     if (config.blockDataDir.empty() && argc > 0) {
         const std::filesystem::path beside = std::filesystem::path(argv[0]).parent_path() / "data";

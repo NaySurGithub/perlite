@@ -18,6 +18,8 @@ namespace perlite {
         bool componentBased = false;
 
         bool block = true;
+        int maxStack = 0;
+        int maxDurability = -1;
     };
 
     class BlockCatalog {

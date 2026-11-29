@@ -16,6 +16,23 @@ namespace perlite {
         float damage = -1;  // -1: the mob's normal attack damage
     };
 
+    struct VanillaRangedAttack {
+        float radius = 0;
+        int minTicks = 0, maxTicks = 0;
+    };
+    struct VanillaBrain {
+        float playerRange = 0;
+        int forgetTicks = -1;
+        bool mustSee = true;
+        float strollSpeed = 1;
+        int strollInterval = 0;
+        float meleeReach=1,meleeSpeed=1;
+        int meleeCooldown=20;
+        float swellStart=2.5f,swellStop=6;
+        int fuseTicks=30;
+        VanillaRangedAttack ranged, hardRanged;
+    };
+
     struct VanillaEntity {
         std::string identifier;
         float width = 0, height = 0;           // adult collision box (0: not given)
@@ -25,6 +42,7 @@ namespace perlite {
         float health = 0;                      // max health (0: not given)
         float speed = 0;                       // "minecraft:movement" (0: not given)
         float damage = -1;                     // "minecraft:attack" damage (-1: not given)
+        VanillaBrain brain;
         std::vector<VanillaSize> sizes;        // size classes (slime, magma cube)
         std::vector<int> variants;             // appearance variants picked at spawn (rabbit coats)
     };

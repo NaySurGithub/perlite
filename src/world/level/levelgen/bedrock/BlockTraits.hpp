@@ -157,6 +157,8 @@ namespace perlite::bedrock {
     enum class Fluid : uint8_t { None, Water, Lava };
     Fluid FluidAt(BlockId block);
     Direction CoralFanFacing(BlockId fan);
+    // Clockwise quarter-turns of a native Bedrock block, including connections and liquid layer.
+    BlockId RotateBlock(BlockId id, int turns);
     bool CanSurvive(const BlockView& view, BlockId block, const IVec3& pos);
 
     // The pale moss carpet's side shapes.

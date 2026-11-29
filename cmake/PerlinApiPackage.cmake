@@ -5,6 +5,8 @@ if(NOT perlin_api_SOURCE_DIR)
     set(PERLIN_API_TAG "main" CACHE STRING "perlin-api revision fetched when PERLIN_API_SOURCE_DIR is empty")
     if(PERLIN_API_SOURCE_DIR)
         get_filename_component(perlin_api_SOURCE_DIR "${PERLIN_API_SOURCE_DIR}" ABSOLUTE)
+    elseif(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../vendor/perlin-api/cmake/PerlinApi.cmake")
+        get_filename_component(perlin_api_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../vendor/perlin-api" ABSOLUTE)
     else()
         include(CPM)
         CPMAddPackage(NAME perlin_api

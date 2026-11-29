@@ -230,6 +230,15 @@ namespace perlite {
             static const char* const kTorch[6] = {"top", "top", "south", "north", "east", "west"};
             Put(states, "torch_facing_direction", std::string(kTorch[face]));
         }
+        if (Has(states, "lever_direction")) {
+            // Wall levers face away from their support; floor and ceiling levers follow the player's axis.
+            const bool eastWest = look == kWest || look == kEast;
+            if (face == kUp || face == kDown)
+                Put(states, "lever_direction", std::string(face == kUp ? (eastWest ? "up_east_west" : "up_north_south")
+                    : (eastWest ? "down_east_west" : "down_north_south")));
+            else
+                Put(states, "lever_direction", std::string(kFaceName[face]));
+        }
         if (Has(states, "vine_direction_bits")) {
             // The side the vine hangs on: the block it was placed against (1 south, 2 west, 4 north, 8 east).
             static const int32_t kVineSide[6] = {0, 0, 1, 4, 8, 2};

@@ -36,6 +36,8 @@ namespace perlite {
         posY = y;
         posZ = z;
         moved = true;
+        // A destination's immediate chunk must outrank background render-distance requests.
+        server.World(dimension).Request({static_cast<int>(std::floor(x)) >> 4, static_cast<int>(std::floor(z)) >> 4}, true);
         PublishCenter(true);
     }
 

@@ -1,6 +1,7 @@
 #include "network/session/SessionInternal.hpp"
 
 namespace perlite {
+    template void Session::Send<proto::BlockEntityDataPacket>(const proto::BlockEntityDataPacket&);
     void Session::SendTime(int32_t ticks) {
         proto::SetTimePacket t;
         t.time = ticks;

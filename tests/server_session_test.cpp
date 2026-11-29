@@ -1,4 +1,5 @@
 #include "test_util.hpp"
+#include "protocol/NbtTree.hpp"
 #include "test_auth.hpp"
 
 #include "common/Json.hpp"
@@ -128,6 +129,25 @@ int main(int argc, char** argv) {
     CHECK(joined);
     CHECK(welcomed == (argc > 1));
     CHECK(server.InGamePlayers().size() == 1);
+
+    // Drive a real server-side sticky piston across a chunk border, and decode
+    // the stable PistonArm packet using the loopback client's protocol decoder.
+    {
+        auto& catalog=BlockCatalog::Instance();
+        const auto base=catalog.RegistryId(BlockNetworkHash("minecraft:sticky_piston",{{"facing_direction",int32_t(4)}}));
+        const auto stone=catalog.DefaultBlock("minecraft:stone"),power=catalog.DefaultBlock("minecraft:redstone_block");
+        auto place=[&](int x,uint16_t id){server.SetBlockIn(0,x,-50,5,id);};
+        auto name=[&](int x){return BlockRegistry::Instance().Name(server.BlockAt(0,x,-50,5));};
+        alice.Take<proto::BlockEntityDataPacket>();
+        place(15,base);place(16,stone);place(14,power);alice.Settle(5);
+        CHECK(name(16)=="minecraft:sticky_piston_arm_collision");CHECK(name(17)=="minecraft:stone");
+        auto state=[&](int expected){for(auto& packet:alice.Take<proto::BlockEntityDataPacket>()) {
+            nbt::Value data;if(packet.position.x==15&&packet.position.y==-50&&packet.position.z==5&&
+                nbt::Read(packet.nbt.bytes,nbt::Encoding::Network,data)&&data.String("id")=="PistonArm"&&data.Int("State")==expected)return true;
+        }return false;};
+        CHECK(state(2));place(14,0);alice.Settle(5);CHECK(name(16)=="minecraft:stone");CHECK(name(17)=="minecraft:air");CHECK(state(0));
+        place(15,0);place(16,0);alice.Settle();
+    }
 
     Client bob(server, "Bob");
     Join(bob);
@@ -305,15 +325,21 @@ int main(int argc, char** argv) {
         bob.Settle();
         std::string name;
         CHECK(server.GetBlock(2, -60, 2, name) == perlin::abi::Status::Ok && name == "minecraft:stone");
-        const auto updates = bob.Take<proto::UpdateBlockPacket>();
-        CHECK(updates.size() == 1 && updates[0].position.y == -60 &&
-              static_cast<int32_t>(updates[0].blockRuntimeId) == stoneHash);
-        CHECK(alice.Take<proto::UpdateBlockPacket>().size() == 1);
+        const auto targetUpdates = [](std::vector<proto::UpdateBlockPacket> packets) {
+            std::erase_if(packets, [](const auto& p) {
+                return p.position.x != 2 || p.position.y != -60 || p.position.z != 2 || p.layer != 0;
+            });
+            return packets;
+        };
+        const auto updates = targetUpdates(bob.Take<proto::UpdateBlockPacket>());
+        CHECK(updates.size() == 1 && static_cast<int32_t>(updates[0].blockRuntimeId) == stoneHash);
+        const auto ownUpdates = targetUpdates(alice.Take<proto::UpdateBlockPacket>());
+        CHECK(ownUpdates.size() == 1 && static_cast<int32_t>(ownUpdates[0].blockRuntimeId) == stoneHash);
 
         alice.Send(place);
         alice.Settle();
         bob.Settle();
-        CHECK(bob.Take<proto::UpdateBlockPacket>().empty());
+        CHECK(targetUpdates(bob.Take<proto::UpdateBlockPacket>()).empty());
         CHECK(alice.Take<proto::UpdateBlockPacket>().size() >= 1);
 
         proto::InventoryTransactionPacket far = place;
@@ -334,7 +360,8 @@ int main(int argc, char** argv) {
         alice.Settle();
         bob.Settle();
         CHECK(server.GetBlock(2, -60, 2, name) == perlin::abi::Status::Ok && name == "minecraft:air");
-        CHECK(bob.Take<proto::UpdateBlockPacket>().size() == 1);
+        const auto broken = targetUpdates(bob.Take<proto::UpdateBlockPacket>());
+        CHECK(broken.size() == 1 && static_cast<int32_t>(broken[0].blockRuntimeId) == BlockRegistry::Instance().Hash(BlockRegistry::kAir));
         proto::InventoryTransactionPacket brk;
         brk.transaction.transactionType = proto::TransactionTransactionType::ItemUse;
         proto::TransactionUseItem bu;
@@ -938,8 +965,10 @@ int main(int argc, char** argv) {
         };
         send(alice, "/gamemode creative");
         send(alice, "/execute in the_nether run tp @s 8 70 8");
-        for (int i = 0; i < 80; i++)
-            alice.Settle(2);
+        CHECK(alice.SettleFor<proto::LevelChunkPacket>(6000));
+        // Cross-border portal setup below also needs the nearby columns, not just the first packet.
+        for (int i = 0; i < 6000 && (!server.World(1).Peek({0,0}) || !server.World(1).Peek({0,1}) || !server.World(1).Peek({1,0})); ++i)
+            alice.Settle(1);
         const auto change = alice.Take<proto::ChangeDimensionPacket>();
         CHECK(change.size() == 1 && change[0].dimension == 1);
         const auto netherChunks = alice.Take<proto::LevelChunkPacket>();
@@ -1030,8 +1059,9 @@ int main(int argc, char** argv) {
                 CHECK(BlockRegistry::Instance().Name(server.BlockAt(0, 2, -60, -8)) == "minecraft:end_portal");
                 alice.inbox.clear();
                 send(alice, "/tp @s 2.5 -60 -7.5");
-                for (int i = 0; i < 40; i++)
-                    alice.Settle(2);
+                // End platform generation is asynchronous, so wait for the transition rather
+                // than assuming six destination columns are ready in 400ms of wall time.
+                CHECK(alice.SettleFor<proto::ChangeDimensionPacket>(3000));
                 const auto toEnd = alice.Take<proto::ChangeDimensionPacket>();
                 CHECK(toEnd.size() == 1 && toEnd[0].dimension == 2);
                 CHECK(BlockRegistry::Instance().Name(server.BlockAt(2, 100, 48, 0)) == "minecraft:obsidian");

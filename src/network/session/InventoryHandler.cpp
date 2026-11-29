@@ -49,12 +49,14 @@ namespace perlite {
         proto::ItemStackResponsePacket reply;
         bool armorChanged = false;
         bool containerChanged = false;
+        bool inventoryRefresh = false;
         for (const proto::ItemStackRequest& r : p.requests) {
             const bool furnace = inventory.containerKind >= 2 && inventory.container.size() == 3;
             const ItemStack smelted = furnace ? inventory.container[2] : ItemStack{};
             inventory.levels = xpLevel;
             const ItemStack enchantBefore = inventory.craft[14];
             const RequestResult result = ApplyStackRequest(inventory, r, creative);
+            if (result.ok && result.inventoryRefresh) inventoryRefresh = true;
             if (result.ok && result.levelsSpent > 0)
                 AddLevels(-result.levelsSpent);
             if (result.ok && result.enchanted)
@@ -113,6 +115,7 @@ namespace perlite {
             server.SyncContainer(*this);
         if (!reply.responses.empty())
             Send(reply);
+        if (inventoryRefresh) SendInventory();
     }
 
     void Session::OnMobEquipment(std::span<const uint8_t> body) {

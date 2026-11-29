@@ -141,6 +141,8 @@ PERLITE_API perlite_server* perlite_create(const perlite_options* options) {
             // NetworkSettings threshold (the protocol's own switch) keeps batches below 65535 bytes as they are.
             config.compressionThreshold = 65535;
         }
+        // The only public transport is NetherNet; loopback is private to the embedding host.
+        config.nethernet = !config.loopbackOnly;
         auto* s = new perlite_server();
         s->server = std::make_unique<Server>(std::move(config));
         return s;

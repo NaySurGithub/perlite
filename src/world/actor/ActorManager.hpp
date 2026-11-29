@@ -1,5 +1,6 @@
 #pragma once
 #include "world/actor/mob/MobDef.hpp"
+#include "world/actor/ai/GroundNavigation.hpp"
 
 #include <array>
 #include <atomic>
@@ -46,6 +47,10 @@ namespace perlite {
         int goalTicks = 0;
         double goalX = 0, goalY = 0, goalZ = 0;
         bool hasGoal = false;
+        std::vector<navigation::Node> groundPath;
+        size_t pathIndex=0;
+        navigation::Node pathTarget{};
+        int pathRetryAge=0;
         uint64_t target = 0;
         int unseenTicks = 0; // how long the target has been out of sight
         bool sees = false;   // the last sight check on the target
@@ -149,10 +154,12 @@ namespace perlite {
     private:
         void Physics(Mob& m);
         void Think(Mob& m);
+        void Navigate(Mob& m,double& x,double& y,double& z);
         void Broadcast(Mob& m, bool force);
         void Die(Mob& m, Session* killer);
         void NaturalSpawns();
         void SpawnPack(const std::string& category, int x, int z, int surfaceY, bool chunkGen);
+        void SpawnBedrockPack(const std::string& category, int x, int z, int surfaceY, bool chunkGen);
         bool Solid(double x, double y, double z) const;
         // Whether the mob's eyes see a point (no full block between), as must_see targeting needs.
         bool CanSee(const Mob& m, double x, double y, double z) const;
@@ -160,7 +167,7 @@ namespace perlite {
         int SurfaceY(int x, int z) const;
         bool Dark(int x, int y, int z) const;
         bool Day() const;
-        Session* Nearest(const Mob& m, double range, bool survivalOnly);
+        Session* Nearest(const Mob& m, double range, bool survivalOnly, bool requireVisible = false);
         bool Hurt(Mob& m, float damage, double fromX, double fromZ, Session* by, float knockback = 0.4f);
         void Explode(Mob& m);
         bool TickSpecial(Mob& m);
@@ -235,6 +242,7 @@ namespace perlite {
         std::unordered_map<int64_t, std::vector<Mob*>> grid;
         int effectsThisTick = 0;
         int fuseSoundsThisTick = 0;
+        int navigationBudget=0;
         std::vector<Session*> tickPlayers; // the overworld's players, taken at the start of a tick
         bool ticking = false;
         std::unordered_set<uint64_t> spawnedChunks;

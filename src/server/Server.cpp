@@ -1,8 +1,10 @@
+#include "world/container/ContainerKind.hpp"
 #include "server/Server.hpp"
 #include "world/level/end/DragonFight.hpp"
 #include "world/level/structure/Templates.hpp"
 #include "common/ParallelFor.hpp"
 #include "world/level/block/Waterlog.hpp"
+#include "world/level/block/PistonArm.hpp"
 #include "world/actor/mob/MobRegistry.hpp"
 #include "world/actor/mob/VanillaEntities.hpp"
 #include "world/level/block/VoxelShapes.hpp"
@@ -18,6 +20,7 @@
 #include "world/actor/ActorManager.hpp"
 #include "world/loot/Loot.hpp"
 #include "world/level/levelgen/vanilla/VanillaDimension.hpp"
+#include "world/level/levelgen/bedrock/BlockTraits.hpp"
 
 #include "protocol/Packets.hpp"
 #include "common/Strings.hpp"
@@ -61,8 +64,10 @@ namespace perlite {
     bool Server::Start(std::string& error) {
         if (started)
             return true;
-        if (config.generator != "flat" && config.generator != "vanilla") {
-            error = "unknown generator '" + config.generator + "' (\"flat\" or \"vanilla\")";
+        if (config.generator == "vanilla")
+            config.generator = "bedrock"; // legacy embedded hosts and configuration
+        if (config.generator != "flat" && config.generator != "bedrock") {
+            error = "unknown generator '" + config.generator + "' (\"flat\" or \"bedrock\")";
             return false;
         }
 
@@ -129,6 +134,8 @@ namespace perlite {
                         item.networkId = v.networkId;
                         item.version = v.version;
                         item.componentBased = v.componentBased;
+                        item.maxStack = v.maxStack;
+                        item.maxDurability = v.maxDurability;
                         items.push_back(std::move(item));
                     }
                     catalog.UseVanillaItems(items);
@@ -151,6 +158,8 @@ namespace perlite {
             // download on first start (it is not shipped with Perlite).
             const std::string pack = vanillapack::Ensure(config.vanillaPackDir.empty() ? config.dataDir : config.vanillaPackDir,
                                                          config.downloadVanillaPack || config.downloadStructures);
+            config.resolvedVanillaPack = pack;
+            config.vanillaPackResolved = true;
             {
                 Recipes::Instance().SetPackDir(pack);
                 const size_t read = VanillaEntities::Instance().Load(pack);
@@ -191,7 +200,7 @@ namespace perlite {
                 x = spawnX;
                 y = spawnY;
                 z = spawnZ;
-            } else if (config.generator == "vanilla" && choice.backend->FindSpawn(x, y, z))
+            } else if (config.generator != "flat" && choice.backend->FindSpawn(x, y, z))
                 LogInfo("World spawn at " + std::to_string(x) + ", " + std::to_string(y) + ", " +
                         std::to_string(z) + " (" +
                         std::to_string(static_cast<int>(std::chrono::duration<double, std::milli>(
@@ -229,7 +238,7 @@ namespace perlite {
                 return o.str();
             });
             if (!nethernet) {
-                error = "this build has no NetherNet support (rebuild with PERLITE_HAS_NETHERNET=ON), or "
+                error = "this build has no NetherNet support (rebuild with PERLITE_NETHERNET=ON), or "
                         "set loopback_only";
                 return false;
             }
@@ -353,6 +362,7 @@ namespace perlite {
             nethernet->Stop();
         loopback->Stop();
         plugins->UnloadAll();
+        redstone.Clear();
         chunks.reset();
         for (auto& w : otherWorlds)
             w.reset();
@@ -461,6 +471,7 @@ namespace perlite {
                 LoadContainers(kOverworld, ready);
                 ConsumeGenerated(kOverworld, ready);
                 ConnectChunk(kOverworld, ready);
+                QueueChunkRedstone(kOverworld, ready);
                 if (generated)
                     mobWorld->OnChunkReady(ready.x, ready.z);
             }
@@ -471,6 +482,7 @@ namespace perlite {
                         LoadContainers(static_cast<int>(d), ready);
                         ConsumeGenerated(static_cast<int>(d), ready);
                         ConnectChunk(static_cast<int>(d), ready);
+                        QueueChunkRedstone(static_cast<int>(d), ready);
                         if (generated)
                             MobsIn(static_cast<int>(d)).OnChunkReady(ready.x, ready.z);
                         if (static_cast<int>(d) == kEnd)
@@ -485,11 +497,35 @@ namespace perlite {
             TickContentSpawns();
             sections.Mark("mobs");
             TickContainers();
+            TickAutomation();
             sections.Mark("containers");
             TickPortals();
             sections.Mark("portals");
             TickGravity();
             TickSupport();
+            {
+                const auto access=RedstoneWorld();
+                // Pressure plates query the simulation's feet/ground-contact boxes.
+                const auto touch=[&](int dim,double x,double y,double z,double width,bool living) {
+                    const int by=static_cast<int>(std::floor(y+0.02));
+                    if(y-by>0.30) return;
+                    const double r=std::clamp(width*0.5,0.0,2.0);
+                    for(int bx=static_cast<int>(std::floor(x-r));bx<=static_cast<int>(std::floor(x+r));++bx)
+                        for(int bz=static_cast<int>(std::floor(z-r));bz<=static_cast<int>(std::floor(z+r));++bz)
+                            if(x+r>bx+0.0625 && x-r<bx+0.9375 && z+r>bz+0.0625 && z-r<bz+0.9375)
+                                redstone.PlateContact({dim,bx,by,bz},living,access);
+                };
+                if(redstone.HasPlates()) {
+                for(Session* p:InGamePlayers()) if(!p->Dead()&&!p->Spectator())
+                    touch(p->DimensionId(),p->X(),p->Y()-1.62,p->Z(),0.6,true);
+                for(int dim=0;dim<kDimensionCount;++dim) if(LoadedWorld(dim))
+                    for(const auto& m:MobsIn(dim).All()) if(!m.deathTime&&m.health>0&&!m.projectile&&m.def)
+                        touch(dim,m.x,m.y,m.z,MobRegistry::Instance().BodyOf(m).width,true);
+                for(const auto& item:itemEntities) if(!item.stack.Empty())
+                    touch(item.dimension,item.x,item.y,item.z,0.25,false);
+                }
+                redstone.Tick(TickCount(),access);
+            }
             TickFire();
             sections.Mark("blocks");
             TickFluids();
@@ -1216,9 +1252,20 @@ namespace perlite {
 
     void Server::ApplyBlock(int dimension, int x, int y, int z, uint16_t block) {
         const bool listens = plugins->AnyoneListens(abi::Event::BlockChanged);
-        const std::string before = listens ? BlockRegistry::Instance().Name(World(dimension).GetBlock(x, y, z)) : std::string();
         ChunkManager& world = World(dimension);
-        world.SetBlock(x, y, z, block);
+        const uint16_t old = world.GetBlock(x, y, z);
+        const std::string before = listens ? BlockRegistry::Instance().Name(old) : std::string();
+        if (!world.SetBlock(x, y, z, block)) return;
+        // A replaced block actor must not keep its old inventory, including on
+        // explosion, fill and plugin writes (not just player mining).
+        if (old != block) {
+            const int oldKind = ContainerKindOf(BlockRegistry::Instance().Name(old));
+            const int newKind = ContainerKindOf(BlockRegistry::Instance().Name(block));
+            if (container::Persistent(oldKind) && oldKind != newKind)
+                DropContainer(dimension, x, y, z);
+            if (container::Automation(newKind) && oldKind != newKind)
+                ContainerAt(dimension, x, y, z);
+        }
         // The liquid layer follows the block: water stays where a waterlogged block is removed, and
         // goes where a block that cannot hold water takes its place.
         int liquidChange = -1;
@@ -1240,14 +1287,80 @@ namespace perlite {
         }
         // Clients hear of the change at the end of the tick, all of a chunk's changes together.
         QueueBlockUpdate(dimension, x, y, z, block, 0);
+        // A piston arm changes the base's block actor, even if the base's
+        // runtime block ID is unchanged and the arm lies across a chunk border.
+        for(auto changed:{old,block})if(auto h=DecodePiston(changed);h&&h->head) {
+            const int bx=x-h->x,by=y-h->y,bz=z-h->z;
+            const auto base=world.GetBlock(bx,by,bz);
+            if(auto p=DecodePiston(base);p&&!p->head) {
+                QueueBlockUpdate(dimension,bx,by,bz,base,0);
+                if(auto entry=world.Peek({bx>>4,bz>>4}))++entry->column.version;
+            }
+        }
         if (liquidChange >= 0)
             QueueBlockUpdate(dimension, x, y, z, static_cast<uint16_t>(liquidChange), 1);
         FluidNeighbourChanged(dimension, x, y, z);
         QueueSupportChecks(dimension, x, y, z);
         RefreshConnectionsAround(dimension, x, y, z);
+        redstone.NotifyChanged({dimension, x, y, z}, old, block, RedstoneWorld());
         if (listens)
             plugins->Dispatch<abi::Event::BlockChanged>(
                 {.x = x, .y = y, .z = z, .from = before, .to = BlockRegistry::Instance().Name(block)});
+    }
+
+    Redstone::Access Server::RedstoneWorld() {
+        return {
+            [this](Redstone::Pos p) -> std::optional<uint16_t> {
+                const auto range = RangeOf(p.dimension);
+                const ChunkManager* world = LoadedWorld(p.dimension);
+                if (!world || p.y < range.minY || p.y > range.MaxY() || !world->Column(p.x >> 4, p.z >> 4))
+                    return std::nullopt;
+                return world->GetBlock(p.x, p.y, p.z);
+            },
+            [](uint16_t id) { return id < bedrock::kFloodedBit && bedrock::Blocks::Get().Entry(id).full; },
+            [this](Redstone::Pos p, uint16_t id) { ApplyBlock(p.dimension, p.x, p.y, p.z, id); },
+            [this](Redstone::Pos p) { return RedstoneAnalog(p); },
+            [this](Redstone::Pos p,uint16_t id) {
+                const auto* world=LoadedWorld(p.dimension);
+                return world && world->GetLiquid(p.x,p.y,p.z)==BlockRegistry::kAir &&
+                    ContainerKindOf(BlockRegistry::Instance().Name(id))<0;
+            },
+            [this](Redstone::Pos p) {
+                return RuleValue("tntexplodes")!=0 && MobsIn(p.dimension).SpawnPrimedTnt(p.x+0.5,p.y,p.z+0.5,80)!=nullptr;
+            },
+            [this](Redstone::Pos p,bool open) {
+                const auto block=World(p.dimension).GetBlock(p.x,p.y,p.z);
+                const auto name=BlockRegistry::Instance().Name(block);
+                const char* sound=name.ends_with("trapdoor")?(open?"TrapdoorOpen":"TrapdoorClose"):
+                    name.ends_with("fence_gate")?(open?"FenceGateOpen":"FenceGateClose"):(open?"DoorOpen":"DoorClose");
+                for (auto* player:PlayersIn(p.dimension)) player->PlaySound(sound,p.x+0.5,p.y+0.5,p.z+0.5,BlockRegistry::Instance().Hash(block));
+            }
+        };
+    }
+
+    bool Server::UseRedstone(int dimension, int x, int y, int z) {
+        return redstone.Use({dimension,x,y,z}, TickCount(), RedstoneWorld());
+    }
+
+    void Server::QueueChunkRedstone(int dimension, ChunkPos pos) {
+        const auto entry = World(dimension).Peek(pos);
+        if (!entry) return;
+        const auto range = RangeOf(dimension);
+        // Check uniform sections once, and memoize the classification of mixed-section block ids.
+        for (int s = range.FirstSection(); s < range.FirstSection() + range.SectionCount(); ++s) {
+            const auto& section = entry->column.SectionAt(s);
+            if (!section.cells && !redstone.Relevant(section.uniform)) continue;
+            for (int x=0; x<16; ++x)
+                for (int z=0; z<16; ++z)
+                    for (int y=0; y<16; ++y) {
+                        const uint16_t id = section.cells ? (*section.cells)[CellIndex(x,y,z)] : section.uniform;
+                        if (redstone.Relevant(id)) {
+                            const int wx=pos.x*16+x, wy=kMinY+s*16+y, wz=pos.z*16+z;
+                            redstone.Notify({dimension,wx,wy,wz});
+                            if (redstone.Automation(id)) ContainerAt(dimension,wx,wy,wz);
+                        }
+                    }
+        }
     }
 
     void Server::QueueBlockUpdate(int dimension, int x, int y, int z, uint16_t block, int layer) {
@@ -1311,6 +1424,13 @@ namespace perlite {
                 for (const auto& [at, block] : pending.changes)
                     s->SendBlockUpdate(at[0], at[1], at[2], BlockRegistry::Instance().Hash(block),
                                        static_cast<uint32_t>(at[3]));
+                if(world)for(const auto& [at,block]:pending.changes)if(at[3]==0) {
+                    if(auto p=DecodePiston(block);p&&!p->head) {
+                        nbt::Writer w(nbt::Encoding::Network);
+                        WritePistonArm(w,at[0],at[1],at[2],p->sticky,MatchingPistonHead(*p,world->GetBlock(at[0]+p->x,at[1]+p->y,at[2]+p->z)));
+                        proto::BlockEntityDataPacket pkt;pkt.position={at[0],at[1],at[2]};pkt.nbt.bytes=std::move(w.Bytes());s->Send(pkt);
+                    }
+                }
             }
         }
         pendingBlocks.clear();
