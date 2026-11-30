@@ -189,6 +189,15 @@ namespace perlite {
         return s;
     }
 
+    ItemStack PlayerInventory::MakeCreativeStack(uint32_t entryId) {
+        const auto entry = BlockCatalog::Instance().CreativeEntry(entryId);
+        if (!entry)
+            return {};
+        ItemStack stack = MakeStack(entry->networkId, MaxStack(entry->networkId));
+        stack.meta = entry->meta;
+        return stack;
+    }
+
     int PlayerInventory::Give(int16_t networkId, int count) {
         if (networkId == 0 || count <= 0)
             return std::max(0, count);
@@ -277,7 +286,7 @@ namespace perlite {
         out.hasStackId = true;
         out.stackId = stack.stackId;
         if (const CatalogItem* item = BlockCatalog::Instance().ItemById(stack.networkId); item && item->block)
-            out.blockRuntimeId = static_cast<uint32_t>(item->blockHash);
+            out.blockRuntimeId = static_cast<uint32_t>(BlockCatalog::Instance().BlockHashForItem(*item, stack.meta));
         out.metadata = stack.meta;
         nbt::Value tag = ItemTag(stack);
         if (!tag.compound.empty()) {
@@ -574,10 +583,9 @@ namespace perlite {
             case Action::CraftCreative: {
                 if (!creative || !canProduce())
                     return result;
-                const CatalogItem* item = BlockCatalog::Instance().CreativeEntry(a.itemId);
-                if (!item)
+                work.output = work.MakeCreativeStack(a.itemId);
+                if (work.output.Empty())
                     return result;
-                work.output = work.MakeStack(item->networkId, MaxStack(item->networkId));
                 break;
             }
             case Action::CraftRecipe:

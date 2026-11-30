@@ -80,6 +80,7 @@ namespace perlite {
         ItemStack& HeldRef() { return offActive ? offhand : main[static_cast<size_t>(selected)]; }
         const ItemStack& MainHeld() const { return main[static_cast<size_t>(selected)]; }
         ItemStack MakeStack(int16_t networkId, int count);
+        ItemStack MakeCreativeStack(uint32_t entryId);
         int Give(int16_t networkId, int count);
         int Give(const ItemStack& stack);
         bool TakeHeld(int count);

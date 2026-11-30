@@ -93,6 +93,7 @@ set(PERLITE_SOURCES
     src/server/VanillaPack.cpp
     src/server/ServerData.cpp
     src/server/vanilla/BedrockData.cpp
+    src/server/vanilla/CreativeCatalog.cpp
     src/server/ServerStorage.cpp
     src/server/packs/ResourcePackManager.cpp
     src/server/access/Access.cpp

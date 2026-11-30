@@ -60,6 +60,60 @@ namespace perlite {
         return it == byName.end() ? nullptr : &items[it->second];
     }
 
+    std::optional<CreativeItemEntry> BlockCatalog::CreativeEntry(uint32_t entryId) const {
+        // Standalone inventory tests can use the local registry before a creative packet is built.
+        if (!creativeEntriesSet) {
+            if (entryId == 0 || entryId > UINT16_MAX)
+                return std::nullopt;
+            const auto id = static_cast<int16_t>(static_cast<uint16_t>(entryId));
+            if (ItemById(id))
+                return CreativeItemEntry{id, 0};
+            return std::nullopt;
+        }
+        if (entryId == 0 || entryId > creativeEntries.size())
+            return std::nullopt;
+        return creativeEntries[entryId - 1];
+    }
+
+    uint32_t BlockCatalog::CreativeEntryOf(int16_t networkId, std::optional<uint16_t> meta) const {
+        if (!creativeEntriesSet)
+            return ItemById(networkId) && (!meta || *meta == 0) ? static_cast<uint16_t>(networkId) : 0;
+        for (size_t i = 0; i < creativeEntries.size(); ++i) {
+            const auto& entry = creativeEntries[i];
+            if (entry.networkId == networkId && (!meta || entry.meta == *meta))
+                return static_cast<uint32_t>(i + 1);
+        }
+        return 0;
+    }
+
+    int32_t BlockCatalog::BlockHashForItem(const CatalogItem& item, uint16_t meta) const {
+        if (!item.block || meta == 0)
+            return item.blockHash;
+        const std::string& name = item.name;
+        // Resolve only the explicit legacy block aux variants present in the BDS catalog.
+        const char* property = nullptr;
+        if (name == "minecraft:brown_mushroom_block" || name == "minecraft:red_mushroom_block")
+            property = "huge_mushroom_bits";
+        else if (name == "minecraft:dropper" || name == "minecraft:dispenser" ||
+                 name == "minecraft:piston" || name == "minecraft:sticky_piston")
+            property = "facing_direction";
+        if (!property)
+            return item.blockHash;
+        // Start with the default state's other properties (e.g. triggered_bit = false).
+        const auto base = states.find(item.blockHash);
+        if (base == states.end())
+            return item.blockHash;
+        StateList desired = base->second.list;
+        for (auto& [key, value] : desired) {
+            if (key != property)
+                continue;
+            value = static_cast<int32_t>(meta);
+            const int32_t hash = BlockNetworkHash(name, desired);
+            return KnownHash(hash) ? hash : item.blockHash;
+        }
+        return item.blockHash;
+    }
+
     uint16_t BlockCatalog::RegistryId(int32_t hash) const {
         const auto it = states.find(hash);
         if (it == states.end())
@@ -208,6 +262,8 @@ namespace perlite {
     void BlockCatalog::BuildItems(const std::vector<std::string>& names,
                                   const std::unordered_map<std::string, int32_t>& defaultHash) {
         items.clear();
+        creativeEntries.clear();
+        creativeEntriesSet = false;
         byId.clear();
         byHash.clear();
         byName.clear();
@@ -231,6 +287,8 @@ namespace perlite {
 
     void BlockCatalog::UseVanillaItems(const std::vector<CatalogItem>& vanilla) {
         items.clear();
+        creativeEntries.clear();
+        creativeEntriesSet = false;
         byId.clear();
         byHash.clear();
         byName.clear();
@@ -263,6 +321,8 @@ namespace perlite {
             return false;
         }
         states.clear();
+        resolved.clear();
+        hashesByName.clear();
         std::unordered_map<std::string, int32_t> defaultHash;
         states.reserve(root.items.size());
         for (const json::Value& entry : root.items) {
@@ -357,6 +417,8 @@ namespace perlite {
                                              "melon_block",   "sea_lantern",
                                              "quartz_block",  "prismarine"};
         states.clear();
+        resolved.clear();
+        hashesByName.clear();
         std::unordered_map<std::string, int32_t> defaultHash;
         std::vector<std::string> names;
         for (const char* n : kNames) {

@@ -282,7 +282,7 @@ namespace perlite {
             return true;
         if (!item || !item->block || !world.Peek({x >> 4, z >> 4}))
             return reject();
-        uint16_t block = BlockCatalog::Instance().RegistryId(item->blockHash);
+        uint16_t block = BlockCatalog::Instance().RegistryId(BlockCatalog::Instance().BlockHashForItem(*item, held.meta));
         const std::string itemBlock = BlockRegistry::Instance().Name(block);
 
         // Clicking a block that is itself replaceable (grass, snow) places into it.

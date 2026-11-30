@@ -10,6 +10,8 @@
 #include "world/level/block/VoxelShapes.hpp"
 #include "server/VanillaPack.hpp"
 #include "server/vanilla/BedrockData.hpp"
+#include "server/vanilla/CreativeCatalog.hpp"
+#include "server/vanilla/CreativeCatalogData.hpp"
 #include "world/crafting/Recipes.hpp"
 
 #include "network/auth/LoginVerifier.hpp"
@@ -1638,131 +1640,12 @@ namespace perlite {
         return left;
     }
 
-    namespace {
-        struct GroupDef {
-            proto2225::CreativeContentPacketGroupsEntryCategory category;
-            const char* name;
-            std::vector<const char*> words;
-        };
-
-        const std::vector<GroupDef>& Groups() {
-            using C = proto2225::CreativeContentPacketGroupsEntryCategory;
-            static const std::vector<GroupDef> groups = {
-                {C::Construction, "itemGroup.name.planks", {"_planks"}},
-                {C::Construction, "itemGroup.name.stairs", {"_stairs"}},
-                {C::Construction, "itemGroup.name.slab", {"_slab"}},
-                {C::Construction, "itemGroup.name.walls", {"_wall"}},
-                {C::Construction, "itemGroup.name.fence", {"_fence"}},
-                {C::Construction, "itemGroup.name.fenceGate", {"_fence_gate"}},
-                {C::Construction, "itemGroup.name.door", {"_door"}},
-                {C::Construction, "itemGroup.name.trapdoor", {"_trapdoor"}},
-                {C::Construction, "itemGroup.name.glass", {"glass"}},
-                {C::Construction, "itemGroup.name.wool", {"_wool"}},
-                {C::Construction, "itemGroup.name.concrete", {"concrete"}},
-                {C::Construction, "itemGroup.name.glazedTerracotta", {"glazed_terracotta"}},
-                {C::Construction, "itemGroup.name.stainedClay", {"terracotta"}},
-                {C::Construction, "itemGroup.name.copper", {"copper"}},
-                {C::Construction,
-                 "itemGroup.name.stoneBrick",
-                 {"brick", "stone", "cobble", "deepslate", "tuff", "blackstone", "basalt", "andesite",
-                  "diorite", "granite", "prismarine", "purpur", "quartz", "sandstone"}},
-                {C::Nature, "itemGroup.name.log", {"_log", "_wood", "_stem", "_hyphae"}},
-                {C::Nature, "itemGroup.name.leaves", {"_leaves", "azalea_leaves"}},
-                {C::Nature, "itemGroup.name.sapling", {"sapling", "propagule"}},
-                {C::Nature,
-                 "itemGroup.name.flower",
-                 {"flower", "tulip", "orchid", "allium", "azure", "daisy", "cornflower", "lily", "rose",
-                  "peony", "lilac", "dandelion", "poppy", "sunflower"}},
-                {C::Nature, "itemGroup.name.ore", {"_ore", "raw_", "ancient_debris"}},
-                {C::Nature,
-                 "itemGroup.name.mineral",
-                 {"coal_block", "iron_block", "gold_block", "diamond_block", "emerald_block", "lapis_block",
-                  "netherite_block", "redstone_block"}},
-                {C::Nature, "itemGroup.name.sand", {"sand", "gravel"}},
-                {C::Nature,
-                 "itemGroup.name.dirt",
-                 {"dirt", "grass", "mycelium", "podzol", "farmland", "mud", "clay", "moss", "soul_soil",
-                  "path"}},
-                {C::Nature, "itemGroup.name.ice", {"ice", "snow"}},
-                {C::Nature, "itemGroup.name.mushroom", {"mushroom"}},
-                {C::Nature, "itemGroup.name.coral", {"coral"}},
-                {C::Nature,
-                 "itemGroup.name.seed",
-                 {"vine", "kelp", "seagrass", "fern", "bush", "cactus", "bamboo", "sugar_cane", "pumpkin",
-                  "melon", "hay", "crop", "wheat", "carrots", "potatoes", "beetroot"}},
-                {C::Nature,
-                 "itemGroup.name.netherWartBlock",
-                 {"nether", "warped", "crimson", "shroomlight", "glowstone", "soul_"}},
-                {C::Items, "itemGroup.name.rail", {"rail"}},
-                {C::Items, "itemGroup.name.chest", {"chest", "barrel", "shulker"}},
-                {C::Items,
-                 "itemGroup.name.lamp",
-                 {"lamp", "lantern", "torch", "candle", "campfire", "froglight"}},
-                {C::Items, "itemGroup.name.sign", {"_sign"}},
-                {C::Items, "itemGroup.name.bed", {"_bed"}},
-                {C::Items, "itemGroup.name.banner", {"banner", "carpet"}},
-                {C::Items,
-                 "itemGroup.name.redstone",
-                 {"redstone", "piston", "dispenser", "dropper", "observer", "repeater", "comparator", "lever",
-                  "button", "pressure_plate", "hopper", "tnt", "target", "sculk"}},
-            };
-            return groups;
-        }
-    }
-
-    namespace {
-        bool CreativeEligible(const CatalogItem& item) {
-            static const char* const kExact[] = {
-                "water", "lava", "fire", "soul_fire", "portal", "end_portal", "end_gateway", "bubble_column",
-                "camera", "board", "chalkboard", "portfolio", "poster", "allow", "deny", "border_block",
-                "structure_void", "netherreactor", "glowingobsidian", "frosted_ice", "invisible_bedrock",
-                "carrots", "potatoes", "beetroot", "wheat", "melon_stem", "pumpkin_stem", "cocoa", "redstone_wire",
-                "tripwire", "piston_arm_collision", "sticky_piston_arm_collision", "moving_block", "unknown",
-                "info_update", "info_update2", "reserved6", "balloon", "sparkler", "glow_stick", "ice_bomb",
-                "medicine", "bleach", "rapid_fertilizer", "compound", "chemistry_table", "agent_spawn_egg",
-                "npc_spawn_egg", "stonecutter"};
-            static const char* const kContains[] = {"placeholder", "_wall_sign", "_standing_sign", "wall_banner",
-                                                    "standing_banner", "_double_slab", "flowing_", "lit_",
-                                                    "unlit_", "_candle_cake", "cave_vines_", "element_", "hard_",
-                                                    "colored_torch", "underwater_", "light_block_", "client_request"};
-            const std::string_view name = std::string_view(item.name).substr(item.name.find(':') + 1);
-            for (const char* hidden : kExact)
-                if (name == hidden)
-                    return false;
-            for (const char* hidden : kContains)
-                if (name.contains(hidden))
-                    return false;
-            return true;
-        }
-    }
-
     void Server::BuildItemPackets() {
-        const BlockCatalog& catalog = BlockCatalog::Instance();
+        BlockCatalog& catalog = BlockCatalog::Instance();
         proto2225::ItemRegistryPacket registry;
-        proto2225::CreativeContentPacket creative;
         std::unordered_map<std::string, const std::vector<uint8_t>*> components;
         for (const NamedNbt& c : BedrockData::Instance().ItemComponents())
             components[c.name] = &c.nbt;
-        const std::vector<GroupDef>& defs = Groups();
-        std::vector<proto2225::CreativeContentPacketGroupsEntry> groups(defs.size() + 1);
-        for (size_t i = 0; i < defs.size(); i++) {
-            groups[i].category = defs[i].category;
-            groups[i].name = defs[i].name;
-        }
-        groups.back().category = proto2225::CreativeContentPacketGroupsEntryCategory::Items;
-        groups.back().name = "itemGroup.name.miscFood";
-
-        struct Placed {
-            proto2225::ItemLegacy legacy;
-            size_t group;
-        };
-        std::vector<Placed> placed;
-        groups.resize(defs.size() + 3);
-        const size_t equipmentGroup = defs.size() + 1, itemsGroup = defs.size() + 2;
-        groups[equipmentGroup].category = proto2225::CreativeContentPacketGroupsEntryCategory::Equipment;
-        groups[equipmentGroup].name = "itemGroup.name.sword";
-        groups[itemsGroup].category = proto2225::CreativeContentPacketGroupsEntryCategory::Items;
-        groups[itemsGroup].name = "itemGroup.name.miscFood";
         for (const CatalogItem& item : catalog.Items()) {
             proto2225::ItemstatesEntry entry;
             entry.name = item.name;
@@ -1772,61 +1655,24 @@ namespace perlite {
             if (const auto it = components.find(item.name); it != components.end())
                 entry.nbt.bytes = *it->second;
             registry.itemstates.push_back(std::move(entry));
-            if (!CreativeEligible(item))
-                continue;
-
-            proto2225::ItemLegacy legacy;
-            legacy.networkId = item.networkId;
-            legacy.count = 1;
-            legacy.blockRuntimeId = item.block ? item.blockHash : 0;
-            // The shield's extra data carries its blocking tick; every other item's does not.
-            if (legacy.networkId == net::context::ShieldItemID())
-                legacy.extra = proto2225::ItemExtraDataWithBlockingTick{};
-            else
-                legacy.extra = proto2225::ItemExtraDataWithoutBlockingTick{};
-            size_t group = defs.size();
-            const std::string shortName = item.name.substr(item.name.find(':') + 1);
-            if (!item.block) {
-                const auto has = [&](const char* w) { return shortName.contains(w); };
-                const bool gear = has("_sword") || has("_pickaxe") || has("_axe") || has("_shovel") ||
-                                  has("_hoe") || has("_helmet") || has("_chestplate") || has("_leggings") ||
-                                  has("_boots") || shortName == "bow" || shortName == "crossbow" ||
-                                  shortName == "shield" || shortName == "trident" || shortName == "mace" ||
-                                  has("_horse_armor") || shortName == "elytra" ||
-                                  shortName == "turtle_helmet" || has("wolf_armor");
-                placed.push_back({legacy, gear ? equipmentGroup : itemsGroup});
-                continue;
-            }
-            for (size_t g = 0; g < defs.size() && group == defs.size(); g++)
-                for (const char* w : defs[g].words)
-                    if (shortName.contains(w)) {
-                        group = g;
-                        break;
-                    }
-            placed.push_back({legacy, group});
         }
-        std::vector<int> remap(groups.size(), -1);
-        for (const Placed& p : placed)
-            if (remap[p.group] < 0) {
-                remap[p.group] = static_cast<int>(creative.groups.size());
-                groups[p.group].iconItem = p.legacy;
-                creative.groups.push_back(groups[p.group]);
+        auto creative = BuildCreativeContent(catalog);
+        LogInfo("Creative catalog (BDS " + std::string(creative_data::kBdsVersion) + "): " +
+                std::to_string(creative.packet.items.size()) + " items, " +
+                std::to_string(creative.packet.groups.size()) + " groups");
+        if (!creative.missing.empty()) {
+            std::string missing;
+            for (const auto& name : creative.missing) {
+                if (!missing.empty())
+                    missing += ", ";
+                missing += name;
             }
-        std::ranges::stable_sort(placed,
-                         [&](const Placed& a, const Placed& b) { return remap[a.group] < remap[b.group]; });
-        std::vector<int16_t> entries;
-        entries.reserve(placed.size());
-        for (const Placed& p : placed) {
-            proto2225::CreativeContentPacketItemsEntry e;
-            entries.push_back(static_cast<int16_t>(p.legacy.networkId));
-            e.entryId = static_cast<uint32_t>(entries.size());
-            e.item = p.legacy;
-            e.groupIndex = static_cast<uint32_t>(remap[p.group]);
-            creative.items.push_back(std::move(e));
+            LogWarn("Creative catalog entries missing from the active item registry (" +
+                    std::to_string(creative.missing.size()) + "): " + missing);
         }
-        BlockCatalog::Instance().SetCreativeEntries(std::move(entries));
-        net::EncodeChecked(registry, itemRegistryBody);
-        net::EncodeChecked(creative, creativeBody);
+        if (!net::EncodeChecked(registry, itemRegistryBody) || !net::EncodeChecked(creative.packet, creativeBody))
+            throw std::runtime_error("Could not encode Bedrock item registry or creative catalog");
+        catalog.SetCreativeEntries(std::move(creative.entries));
     }
 
     abi::Status Server::GetBlock(int x, int y, int z, std::string& block) {
