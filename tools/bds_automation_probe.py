@@ -40,6 +40,8 @@ def capture(base, script, output, version, port, offline):
         }), encoding='utf-8')
         (world / 'world_behavior_packs.json').write_text(json.dumps([{'pack_id': uid, 'version': [1, 0, 0]}]), encoding='utf-8')
         shutil.copyfile(script, pack / 'scripts' / 'main.js')
+        if script.stem in ('loot', 'fishing_loot'):
+            shutil.copytree(script.parent / 'loot_tables', pack / 'loot_tables')
         text = original.decode('utf-8')
         for key, value in {
             'level-name': name, 'level-seed': '42', 'level-type': 'FLAT',
@@ -102,6 +104,7 @@ def main():
     parser.add_argument('--server-version', default='1.26.65.1')
     parser.add_argument('--port', type=int, default=25132)
     parser.add_argument('--isolated-offline-reference', action='store_true', help='Only in a network-isolated disposable extraction: allow startup without Minecraft services; no client connections are needed.')
+    parser.add_argument('--probe', action='append', choices=('automation', 'dispenser', 'openable', 'portable_storage', 'crafter', 'animals', 'loot', 'fishing_loot'), help='Run a selected probe; repeat to run multiple. Default: automation, dispenser and openable.')
     args = parser.parse_args()
     base = args.bds_dir.resolve()
     output = args.output.resolve()
@@ -119,7 +122,7 @@ def main():
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
         all_observations = {}
-        for probe in ('automation', 'dispenser', 'openable'):
+        for probe in (args.probe or ('automation', 'dispenser', 'openable')):
             script = Path(__file__).resolve().parent / 'bds_probes' / (probe + '.js')
             all_observations.update(capture(base, script, output, args.server_version, args.port, args.isolated_offline_reference))
         output.write_text(json.dumps({

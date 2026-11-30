@@ -1,4 +1,5 @@
 #include "world/actor/ActorInternal.hpp"
+#include "world/inventory/Durability.hpp"
 
 namespace perlite {
     void ActorManager::SpawnXpOrbs(double x, double y, double z, int amount) {
@@ -67,7 +68,9 @@ namespace perlite {
             const double dx = best->X() - m.x, dy = (best->Y() - 1.0) - m.y, dz = best->Z() - m.z;
             const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
             if (d < 1.25) {
-                best->AddExperience(m.block);
+                const int points=durability::Mend(best->Inventory(),m.block,rng);
+                if(points!=m.block)best->SendInventory();
+                best->AddExperience(points);
                 for (Session* s : server.PlayersIn(dimension))
                     s->TakeItem(m.id, best->Id());
                 return true;

@@ -1,4 +1,5 @@
 #pragma once
+#include <utility>
 #include "server/access/Access.hpp"
 #include "server/access/BanList.hpp"
 #include "server/commands/Commands.hpp"
@@ -167,7 +168,7 @@ namespace perlite {
         void SendBlockTo(Session& to, int x, int y, int z);
         void DropFromPlayer(Session& by, const ItemStack& stack);
         void SpawnItem(const ItemStack& stack, double x, double y, double z, double vx, double vy, double vz,
-                       int pickupDelay, int dimension = kOverworld);
+                       int pickupDelay, int dimension = kOverworld, bool fromFishing = false);
         const std::vector<ItemEntity>& Items() const { return itemEntities; }
         ActorManager& Mobs() { return *mobWorld; }
         // The entities of a dimension.
@@ -185,9 +186,16 @@ namespace perlite {
             std::array<int, 4> timers{}; // a campfire's four cooking slots
             bool lit = false;
             int transferCooldown = 0, triggerDelay = 0;
+            uint16_t crafterDisabled = 0;
+            int crafterAnimation = 0;
+            ItemStack boxItem; // portable block metadata, without its Items list
+            int facing = 1; // shulker lid attachment face, saved in the block actor
+            bool paired = false, pairLead = false;
+            int pairX = 0, pairZ = 0;
             int dimension = 0;
         };
         bool UseBlock(Session& by, int x, int y, int z);
+        void ToggleCrafterSlot(Session& by, int x, int y, int z, int slot, bool disabled);
         bool ToggleOpenable(Session& by, int dimension, int x, int y, int z);
         void TickBrewing(BlockContainer& c);
         void SyncContainer(Session& by);
@@ -198,6 +206,8 @@ namespace perlite {
         void ConnectChunk(int dimension, ChunkPos pos);
         void ContainerLid(int dimension, int x, int y, int z, int kind, bool opening);
         static int ContainerKindOf(const std::string& blockName);
+        void SendContainerActors(Session& by, ChunkPos pos);
+        void SendContainerActor(Session& by, int x, int y, int z);
         const std::vector<uint8_t>& ItemRegistryBody() const { return itemRegistryBody; }
         const std::vector<uint8_t>& CreativeContentBody() const { return creativeBody; }
 
@@ -389,6 +399,11 @@ namespace perlite {
         void TickContainers();
         void TickAutomation();
         BlockContainer* ContainerAt(int dimension, int x, int y, int z);
+        const BlockContainer* ChestPartner(const BlockContainer& c) const;
+        BlockContainer* ChestPartner(BlockContainer& c) { return const_cast<BlockContainer*>(std::as_const(*this).ChestPartner(c)); }
+        void PairChestAt(int dimension, int x, int y, int z);
+        std::vector<ItemStack> ContainerView(const BlockContainer& c) const;
+        int64_t ContainerViewKey(const BlockContainer& c) const;
         int32_t NextAutomationStackId();
         int32_t automationStackId = 0x40000000;
         void SaveContainers();
@@ -396,6 +411,8 @@ namespace perlite {
         void ConsumeGenerated(int dimension, ChunkPos pos);
         std::set<std::tuple<int, int, int>> blockEntityChunks;
         void DropContainer(int dimension, int x, int y, int z);
+        void PlaceShulker(int dimension, int x, int y, int z, const ItemStack& item, int face);
+        bool DropShulker(int dimension, int x, int y, int z, uint16_t block, bool onlyFilled);
         bool UseItemOn(Session& by, int dimension, int x, int y, int z, int face, const CatalogItem& item);
         void OnBlockRemoved(Session& by, int dimension, int x, int y, int z, const std::string& name);
         bool TryLightPortal(int dimension, int x, int y, int z);

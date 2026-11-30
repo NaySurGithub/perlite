@@ -28,6 +28,8 @@ namespace perlite {
             std::function<bool(Pos,uint16_t)> pistonMovable;
             std::function<bool(Pos)> primeTnt;
             std::function<void(Pos,bool)> openSound;
+            // Trapped-chest signal is the number of current viewers, not fullness.
+            std::function<int(Pos)> trappedViewers;
         };
         bool Relevant(uint16_t id);
         bool Automation(uint16_t id);
@@ -41,7 +43,7 @@ namespace perlite {
         void Tick(uint64_t tick, const Access& a);
         void Clear();
     private:
-        enum class Kind : uint8_t { Other, Wire, Block, Lever, Button, Lamp, Torch, Repeater, Plate, OtherSource, Comparator, Observer, Bulb, Piston, PistonHead, Automation, Openable, Tnt };
+        enum class Kind : uint8_t { Other, Wire, Block, Lever, Button, Lamp, Torch, Repeater, Plate, OtherSource, Comparator, Observer, Bulb, Piston, PistonHead, Automation, Openable, Tnt, TrappedChest };
         struct Info {
             Kind kind = Kind::Other;
             int power = 0;

@@ -19,6 +19,7 @@ namespace perlite {
         const bool swimmer = (d.flags & mobflag::Aquatic) != 0;
         double speed = d.speed * (m.baby ? 1.5 : 1.0);
         Session* target = nullptr;
+        if (m.target && !m.tameOwner.empty() && m.target == m.owner) {m.target=0;m.angry=false;}
         if (m.target) {
             target = server.FindSession(m.target);
             if (!target || !target->InGame() || target->DimensionId()!=dimension || target->Dead() || target->GameMode() == 1 || target->Spectator()) {
@@ -52,7 +53,9 @@ namespace perlite {
             if (m.burning && ++m.burnTicks % 20 == 0)
                 Hurt(m, 1.0f, m.x, m.z, nullptr);
         }
-        if (m.panicTicks > 0) {
+        if (m.sitting && !m.tameOwner.empty() && !target) {
+            m.panicTicks=0;AnimalGoal(m);
+        } else if (m.panicTicks > 0) {
             m.panicTicks--;
             if (!m.hasGoal || m.goalTicks <= 0) {
                 const double a = std::uniform_real_distribution<double>(0, 2 * kPi)(rng);
@@ -110,7 +113,7 @@ namespace perlite {
             speed *= hostile ? brain.meleeSpeed : 1.4;
             m.headYaw = static_cast<float>(std::atan2(-dx, dz) * 180.0 / kPi);
             m.pitch = static_cast<float>(-std::atan2(dy + 1.62 - d.height * 0.85, std::max(0.01, dist)) * 180.0 / kPi);
-        } else {
+        } else if (!AnimalGoal(m)) {
             Session* tempter = nullptr;
             if (*d.tempt && m.age % 5 == 0)
                 if (Session* s = Nearest(m, 10.0, false)) {

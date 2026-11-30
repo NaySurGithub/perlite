@@ -1,4 +1,5 @@
 #include "world/loot/Loot.hpp"
+#include "world/loot/BedrockLoot.hpp"
 
 #include "common/Json.hpp"
 #include "world/level/block/BlockCatalog.hpp"
@@ -250,6 +251,7 @@ namespace perlite {
             return false;
         }
         if (text.empty()) {
+            bedrockloot::OverrideLegacy(key,false);
             impl->overrides.erase(key);
             impl->tables.erase(key);
             for (int i = 0; i < kLootSourceCount; i++)
@@ -265,6 +267,7 @@ namespace perlite {
             return false;
         impl->tables[key] = std::move(v);
         impl->overrides[key] = text;
+        bedrockloot::OverrideLegacy(key,true);
         return true;
     }
 

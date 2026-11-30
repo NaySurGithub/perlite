@@ -1,4 +1,5 @@
 #include "network/session/SessionInternal.hpp"
+#include "world/actor/projectile/Fishing.hpp"
 
 namespace perlite {
     void Session::ShowItem(const ItemEntity& item) {
@@ -6,6 +7,7 @@ namespace perlite {
         p.entityIdSelf = static_cast<int64_t>(item.id);
         p.runtimeEntityId = item.id;
         p.item = ToWire(item.stack);
+        p.isFromFishing = item.fromFishing;
         p.position = {static_cast<float>(item.x), static_cast<float>(item.y), static_cast<float>(item.z)};
         p.velocity = {static_cast<float>(item.vx), static_cast<float>(item.vy), static_cast<float>(item.vz)};
         Send(p);
@@ -32,6 +34,17 @@ namespace perlite {
         Send(p);
     }
 
+    namespace {
+        void HookTarget(std::vector<proto::MetadataDictionaryEntry>& meta,const Mob& mob) {
+            if(!fishing::IsHook(mob))return;
+            proto::MetadataDictionaryEntry target;
+            target.key=proto::MetadataDictionaryEntryKey::TargetEid;
+            target.type=proto::MetadataDictionaryEntryType::Long;
+            target.legacyType=static_cast<uint8_t>(target.type);
+            target.value.template emplace<4>().template emplace<8>(static_cast<int64_t>(mob.target));
+            meta.push_back(std::move(target));
+        }
+    }
     void Session::ShowMob(const Mob& mob) {
         proto::AddEntityPacket p;
         p.uniqueId = static_cast<int64_t>(mob.id);
@@ -58,6 +71,7 @@ namespace perlite {
         move.max = 3.4028235e38f;
         p.attributes.push_back(move);
         p.metadata = MobMetadata(mob);
+        HookTarget(p.metadata,mob);
         Send(p);
         if (mob.held != 0) {
             proto::MobEquipmentPacket hand;
@@ -117,8 +131,17 @@ namespace perlite {
         proto::SetEntityDataPacket p;
         p.runtimeEntityId = mob.id;
         p.metadata = MobMetadata(mob);
+        HookTarget(p.metadata,mob);
         p.tick = server.TickCount();
         Send(p);
+        if(mob.kind==actorkind::Mob&&!mob.projectile&&!mob.tameOwner.empty()) {
+            proto::UpdateAttributesPacket health;
+            health.runtimeEntityId=mob.id;health.tick=server.TickCount();
+            proto::PlayerAttributesEntry hp;
+            hp.name="minecraft:health";hp.max=hp.defaultMax=hp.default_=mob.maxHealth>0?mob.maxHealth:mob.def->health;
+            hp.current=std::clamp(mob.health,0.0f,hp.max);
+            health.attributes.push_back(hp);Send(health);
+        }
     }
 
     void Session::MobMotion(const Mob& mob) {

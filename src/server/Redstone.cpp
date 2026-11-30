@@ -127,7 +127,7 @@ namespace perlite {
             else if (dir == "west") r.support = {-1,0,0};
             else if (dir == "east") r.support = {1,0,0};
             else r.support = {0,-1,0};
-        } else if (name == "minecraft:hopper" || name == "minecraft:dropper" || name == "minecraft:dispenser") {
+        } else if (name == "minecraft:hopper" || name == "minecraft:dropper" || name == "minecraft:dispenser" || name == "minecraft:crafter") {
             r.kind = Kind::Automation;
         } else if (name.ends_with("_door") || name.ends_with("trapdoor") || name.ends_with("fence_gate")) {
             r.kind = Kind::Openable;
@@ -144,6 +144,8 @@ namespace perlite {
             r.plateDivisor=name=="minecraft:light_weighted_pressure_plate"?1:name=="minecraft:heavy_weighted_pressure_plate"?10:0;
             r.livingOnly=name=="minecraft:stone_pressure_plate"||name=="minecraft:polished_blackstone_pressure_plate";
             r.duration=r.plateDivisor?10:r.livingOnly?20:30;
+        } else if (name == "minecraft:trapped_chest") {
+            r.kind=Kind::TrappedChest;
         } else if (name == "minecraft:daylight_detector" || name == "minecraft:daylight_detector_inverted") {
             r.kind = Kind::OtherSource;
             r.power = std::clamp(Number(reg.States(id), "redstone_signal"), 0, 15);
@@ -218,6 +220,8 @@ namespace perlite {
         case Kind::Torch:
             if (Offset(source, i.support.data()) == target) return 0;
             return !strongOnly || Offset(source,0,1,0) == target ? i.power : 0;
+        case Kind::TrappedChest:
+            return a.trappedViewers && (!strongOnly || Offset(source,0,-1,0)==target) ? std::clamp(a.trappedViewers(source),0,15) : 0;
         case Kind::Plate:
         case Kind::OtherSource: return !strongOnly || Offset(source,0,-1,0) == target ? i.power : 0;
         default: return 0;
@@ -450,7 +454,7 @@ namespace perlite {
                 } else if ((n.kind == Kind::Repeater || n.kind == Kind::Comparator || n.kind==Kind::Observer) &&
                            (Offset(q,n.support.data())==p || Offset(q,-n.support[0],-n.support[1],-n.support[2])==p)) {
                     connections[k]="side";
-                } else if (n.kind == Kind::Block || n.kind == Kind::Lever || n.kind == Kind::Button || n.kind == Kind::Torch || n.kind == Kind::Plate || n.kind == Kind::OtherSource || n.kind == Kind::Automation) {
+                } else if (n.kind == Kind::Block || n.kind == Kind::Lever || n.kind == Kind::Button || n.kind == Kind::Torch || n.kind == Kind::Plate || n.kind == Kind::OtherSource || n.kind == Kind::Automation || n.kind == Kind::TrappedChest) {
                     connections[k] = "side";
                 } else if (a.solid(*neighbor) && canClimb) {
                     const auto upper = a.read(Offset(q,0,1,0));

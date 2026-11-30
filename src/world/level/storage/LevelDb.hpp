@@ -21,6 +21,8 @@ namespace perlite {
         bool IsOpen() const;
 
         bool Get(std::string_view key, std::string& value) const;
+        // Distinguish an absent key from a failed read when an empty value is meaningful.
+        bool Get(std::string_view key, std::string& value, bool& missing) const;
         void Put(std::string_view key, std::string_view value);
         void Delete(std::string_view key);
         bool Commit(std::string* error = nullptr);

@@ -319,6 +319,22 @@ namespace perlite {
             out.push_back(FloatEntry(proto::MetadataDictionaryEntryKey::BoundingboxHeight, body.height));
             if (mob.variant >= 0)
                 out.push_back(IntEntry(proto::MetadataDictionaryEntryKey::Variant, mob.variant));
+            if (mob.color >= 0) {
+                proto::MetadataDictionaryEntry color;
+                color.key=proto::MetadataDictionaryEntryKey::Color;
+                color.type=proto::MetadataDictionaryEntryType::Byte;
+                color.legacyType=static_cast<uint8_t>(color.type);
+                color.value.template emplace<4>().template emplace<1>(static_cast<int8_t>(mob.color));
+                out.push_back(color);
+            }
+            if (!mob.customName.empty()) {
+                proto::MetadataDictionaryEntry name;
+                name.key=proto::MetadataDictionaryEntryKey::Nametag;
+                name.type=proto::MetadataDictionaryEntryType::String;
+                name.legacyType=static_cast<uint8_t>(name.type);
+                name.value.template emplace<4>().template emplace<5>(mob.customName);
+                out.push_back(name);
+            }
             if (mob.kind == actorkind::Crystal) {
                 // Where the crystal's beam points; at its own block when it has none.
                 proto::MetadataDictionaryEntry target;
@@ -344,7 +360,7 @@ namespace perlite {
                 inner.template emplace<8>(static_cast<int64_t>(mob.target));
                 out.push_back(target);
             }
-            if (mob.kind == actorkind::Projectile && mob.owner != 0) {
+            if ((mob.kind == actorkind::Projectile && mob.owner != 0) || !mob.tameOwner.empty()) {
                 // Who shot it: the client draws the arrow as theirs and does not hit them with it.
                 proto::MetadataDictionaryEntry owner;
                 owner.key = proto::MetadataDictionaryEntryKey::OwnerEid;

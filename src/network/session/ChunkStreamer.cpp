@@ -23,6 +23,8 @@ namespace perlite {
     }
 
     void Session::SwitchDimension(int to, double x, double y, double z) {
+        CloseWindowFromServer();
+        server.CloseContainer(*this);
         proto::ChangeDimensionPacket change;
         change.dimension = to;
         change.position = {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)};
@@ -121,6 +123,7 @@ namespace perlite {
         const ServerConfig& cfg = server.Config();
         if (cfg.debugLogPackets || !cfg.debugSkipPackets.empty()) {
             Send(build());
+            server.SendContainerActors(*this,pos);
             return;
         }
         const uint32_t settings = codec.SettingsKey();
@@ -148,6 +151,7 @@ namespace perlite {
         }
         if (!ok)
             Close();
+        else server.SendContainerActors(*this,pos);
     }
 
     void Session::StreamChunks() {

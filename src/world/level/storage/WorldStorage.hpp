@@ -73,6 +73,9 @@ namespace perlite {
         void SavePlayer(const std::string& id, const nbt::Value& data);
 
         bool Flush(std::string* error = nullptr);
+        // Perlite's versioned entity snapshot. It deliberately does not claim BDS actorprefix/digp interoperability.
+        bool LoadActors(int dimension, nbt::Value& data) const;
+        void SaveActors(int dimension, const nbt::Value& data);
 
         std::vector<nbt::Value> LoadBlockEntities(int dimension, ChunkPos pos) const;
         void SaveBlockEntities(int dimension, ChunkPos pos, const std::vector<nbt::Value>& entities);

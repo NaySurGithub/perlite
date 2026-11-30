@@ -1,4 +1,5 @@
 #include "world/actor/ActorInternal.hpp"
+#include "world/actor/projectile/Fishing.hpp"
 #include <cstdint>
 
 namespace perlite {
@@ -112,7 +113,7 @@ namespace perlite {
             f |= F::Onfire;
         if (m.baby)
             f |= F::Baby;
-        if (m.angry || m.target)
+        if (m.angry || (m.target && !fishing::IsHook(m)))
             f |= F::Angry;
         if (m.fuse >= 0)
             f |= F::Ignited;
@@ -120,8 +121,11 @@ namespace perlite {
             f |= F::Critical;
         if (m.kind == actorkind::Crystal && m.showBase)
             f |= F::Showbase;
-        if (m.sitting)
-            f |= F::Sitting;
+        if (m.sitting) f |= F::Sitting;
+        if (m.loveTicks > 0) f |= F::Inlove;
+        if (m.sheared) f |= F::Sheared;
+        if (!m.tameOwner.empty()) f |= F::Tamed;
+        if (!m.customName.empty()) f |= F::CanShowNametag;
         return f;
     }
 
@@ -190,6 +194,7 @@ namespace perlite {
                 if (const CatalogItem* c = BlockCatalog::Instance().ItemByName(item))
                     m.held = c->networkId;
         }
+        InitAnimal(m);
         m.yaw = m.headYaw = static_cast<float>(rng() % 360);
         Mob& added = Add(m);
         for (Session* s : server.PlayersIn(dimension))
@@ -228,8 +233,8 @@ namespace perlite {
             m.inGrid = false;
             if (m.deathTime != 0)
                 continue;
-            const int64_t cell = (static_cast<int64_t>(static_cast<int>(std::floor(m.x)) >> 3) << 32) ^
-                                 static_cast<int64_t>(static_cast<uint32_t>(static_cast<int>(std::floor(m.z)) >> 3));
+            const int64_t cell = static_cast<int64_t>((static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int>(std::floor(m.x)) >> 3)) << 32) |
+                                 static_cast<uint32_t>(static_cast<int>(std::floor(m.z)) >> 3));
             grid[cell].push_back(&m);
             m.inGrid = true;
             m.gridCell = cell;
@@ -350,6 +355,9 @@ namespace perlite {
             bool remove = false;
             if (m.deathTime > 0) {
                 remove = ++m.deathTime > 20;
+            } else if (fishing::IsHook(m)) {
+                remove = fishing::Tick(server, *this, m, rng);
+                if (!remove) Broadcast(m, false);
             } else if (m.projectile && m.age > 1200 && m.kind == actorkind::Mob) {
                 remove = true;
             } else if (World().Peek({static_cast<int>(std::floor(m.x)) >> 4, static_cast<int>(std::floor(m.z)) >> 4})) {
@@ -388,8 +396,10 @@ namespace perlite {
                         TickDragon(m);
                         if (m.deathTime == 0)
                             Broadcast(m, false);
-                    } else
+                    } else {
+                        TickAnimal(m);
                         Think(m);
+                    }
                     if (m.deathTime == 0 && !IsDragon(m)) {
                         if (m.health <= 0)
                             Die(m, nullptr);

@@ -83,7 +83,9 @@ namespace perlite {
                 continue;
             taken.emplace_back(px, pz);
             Mob* m = Spawn(def->id, px + 0.5, sy, pz + 0.5, category == "creature");
-            if (m && (def->flags & mobflag::Hostile) == 0 && rng() % 20 == 0)
+            const std::string_view id=def->id;
+            const bool ageable=(VanillaEntities::Instance().Get(def->id)&&VanillaEntities::Instance().Get(def->id)->animal.growTicks>0)||id=="minecraft:cow"||id=="minecraft:chicken"||id=="minecraft:sheep"||id=="minecraft:pig"||id=="minecraft:mooshroom"||id=="minecraft:goat"||id=="minecraft:rabbit"||id=="minecraft:wolf"||id=="minecraft:cat";
+            if (m && ageable && (def->flags & mobflag::Hostile) == 0 && rng() % 20 == 0)
                 m->baby = true;
         }
     }
@@ -191,7 +193,7 @@ namespace perlite {
             if (crowded) continue;
             taken.emplace_back(px,pz);
             Mob* m=Spawn(type,px+0.5,c->y,pz+0.5,group==Rules::Category::Creature);
-            if (m && (def->flags & mobflag::BabyOk) && rng()%20==0) m->baby=true;
+            if (m && ((def->flags & mobflag::BabyOk) || (group==Rules::Category::Creature && VanillaEntities::Instance().Get(def->id) && VanillaEntities::Instance().Get(def->id)->animal.growTicks>0)) && rng()%20==0) m->baby=true;
         }
     }
 
@@ -215,7 +217,7 @@ namespace perlite {
             return;
         int monsters = 0, water = 0, ambient = 0, creatures = 0;
         for (const Mob& m : mobs) {
-            if (m.deathTime || m.projectile)
+            if (m.deathTime || m.projectile || !World().Peek({static_cast<int>(std::floor(m.x))>>4,static_cast<int>(std::floor(m.z))>>4}))
                 continue;
             if (m.def->flags & mobflag::Hostile)
                 monsters++;

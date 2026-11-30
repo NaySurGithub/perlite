@@ -111,6 +111,8 @@ set(PERLITE_SOURCES
     src/world/actor/ai/MobBrain.cpp
     src/world/actor/ai/MobPhysics.cpp
     src/world/actor/combat/MobCombat.cpp
+    src/world/actor/mob/AnimalGameplay.cpp
+    src/world/actor/mob/ActorPersistence.cpp
     src/world/actor/misc/ExperienceOrb.cpp
     src/world/actor/misc/FallingBlock.cpp
     src/world/actor/misc/PrimedTnt.cpp
@@ -119,9 +121,11 @@ set(PERLITE_SOURCES
     src/world/level/block/VoxelShapes.cpp
     src/world/actor/mob/VanillaMobs.cpp
     src/world/actor/projectile/Arrow.cpp
+    src/world/actor/projectile/Fishing.cpp
     src/world/actor/boss/EnderDragon.cpp
     src/world/actor/spawn/NaturalSpawner.cpp
     src/world/container/Containers.cpp
+    src/world/crafting/Crafter.cpp
     src/world/crafting/RecipeData.cpp
     src/world/crafting/Recipes.cpp
     src/world/inventory/Inventory.cpp
@@ -178,6 +182,7 @@ set(PERLITE_SOURCES
     src/protocol/NbtTree.cpp
     src/world/level/storage/LevelDb.cpp
     src/world/level/storage/WorldStorage.cpp
+    src/world/loot/BedrockLoot.cpp
     src/world/loot/Loot.cpp
     src/world/loot/LootData.cpp)
 

@@ -10,7 +10,7 @@ Not affiliated with Mojang AB.
 
 ## Building
 
-Needs CMake 3.28+, a C++23 compiler, Python 3, OpenSSL and zlib. The supplied offline source bundle includes perlin-api, miniz, wasm3, LevelDB, the pinned Minecraft-data catalogs and recursive libdatachannel v0.23.2. CMake prefers these local copies; upstream checkout builds fetch missing dependencies.
+Needs CMake 3.28+, a C++23 compiler, Python 3, OpenSSL and zlib. Source archives no longer include dependency source trees. CMake fetches missing dependencies automatically, or uses local checkouts via the options below.
 
 ```sh
 cmake -B build -G Ninja
@@ -26,7 +26,20 @@ ctest --test-dir build
 | `PERLITE_EMBED` | OFF | Build `perlite_embed`, the server without a wasm runtime, for hosts that bring their own. |
 | `PERLITE_BUILD_EXE`, `PERLITE_BUILD_SHARED`, `PERLITE_BUILD_TESTS` | ON at top level | The executable, the shared library with the C API, the tests. |
 
-Point `PERLIN_API_SOURCE_DIR` at a local perlin-api checkout to build against it instead of fetching it.
+For an offline build, extract the dependencies separately from Perlite and pass their paths (replace the example paths with your own):
+
+```sh
+cmake -B build -G Ninja \
+  -DPERLIN_API_SOURCE_DIR=/deps/perlin-api \
+  -DCPM_miniz_SOURCE=/deps/miniz \
+  -DCPM_wasm3_SOURCE=/deps/wasm3 \
+  -DCPM_leveldb_SOURCE=/deps/leveldb \
+  -DCPM_libdatachannel_SOURCE=/deps/libdatachannel \
+  -DPERLITE_MINECRAFT_DATA_DIR=/deps/minecraft-data/data/bedrock/1.26.60
+cmake --build build
+```
+
+The libdatachannel checkout must be recursive (`v0.23.2`); the Minecraft-data revision is `68c9e840e127858e9548b0d477b992202120dfaa` (catalog hashes are verified). Other pinned revisions are in `cmake/PerliteDependencies.cmake`. No dependency trees are included in the source ZIP. Existing local `vendor/` checkouts, if you choose to keep them on your machine, remain supported.
 
 ## Running
 

@@ -1,4 +1,5 @@
 #include "network/session/SessionInternal.hpp"
+#include "world/inventory/Durability.hpp"
 
 namespace perlite {
     float Session::MaxHealth() const {
@@ -104,7 +105,8 @@ namespace perlite {
     void Session::DamageArmor(float amount) {
         if (gameMode == 1 || gameMode == 6)
             return;
-        const int loss = std::max(1, static_cast<int>(amount / 4.0f));
+        const int nominal = std::max(1, static_cast<int>(std::min(amount/4.0f,65535.0f)));
+        static thread_local std::mt19937 wearRng{std::random_device{}()};
         bool changed = false;
         for (int slot = 0; slot < 4; slot++) {
             ItemStack& a = inventory.armor[static_cast<size_t>(slot)];
@@ -113,7 +115,9 @@ namespace perlite {
             const int max = MaxDurability(a.networkId);
             if (max <= 0)
                 continue;
-            a.damage = static_cast<uint16_t>(std::min(max + 1, a.damage + loss));
+            const int loss=durability::Loss(a,std::min(nominal,max+1),true,wearRng);
+            if(!loss)continue;
+            a.damage = static_cast<uint16_t>(std::min(max, static_cast<int>(a.damage) + loss));
             if (a.damage >= max) {
                 a = ItemStack{};
                 for (Session* s : server.PlayersIn(dimension))
@@ -179,12 +183,14 @@ namespace perlite {
                                     : inventory.main[static_cast<size_t>(inventory.selected)];
             if (amount >= 3.0f && gameMode != 1) {
                 const int max = MaxDurability(shield.networkId);
-                shield.damage = static_cast<uint16_t>(shield.damage + 1 + static_cast<int>(amount));
-                if (max > 0 && shield.damage >= max)
-                    shield = ItemStack{};
-                else
-                    shield.stackId = inventory.NewStackId();
-                SendInventory();
+                static thread_local std::mt19937 shieldWearRng{std::random_device{}()};
+                const int loss=max>0?durability::Loss(shield,1+static_cast<int>(std::min(amount,static_cast<float>(max))),false,shieldWearRng):0;
+                if(loss>0){
+                    shield.damage=static_cast<uint16_t>(std::min(max,static_cast<int>(shield.damage)+loss));
+                    if(shield.damage>=max){shield={};for(auto* viewer:server.PlayersIn(dimension))viewer->PlaySound("Break",posX,posY,posZ);}
+                    else shield.stackId=inventory.NewStackId();
+                    SendInventory();
+                }
             }
             return false;
         }
@@ -247,6 +253,8 @@ namespace perlite {
     }
 
     void Session::Die(DamageCause cause, const std::string& source) {
+        CloseWindowFromServer();
+        server.CloseContainer(*this);
         server.HookPlayerDeath(*this, cause, source);
         dead = true;
         health = 0;
@@ -260,6 +268,7 @@ namespace perlite {
             const auto drop = [&](ItemStack& slot) {
                 if (slot.Empty())
                     return;
+                if (slot.Enchant(28)>0) { slot={};return; }
                 std::uniform_real_distribution<double> unit(-0.2, 0.2);
                 static std::mt19937 rng{std::random_device{}()};
                 server.SpawnItem(slot, posX, posY - 1.0, posZ, unit(rng), 0.2, unit(rng), 40, dimension);

@@ -1,4 +1,5 @@
 #include "network/session/SessionInternal.hpp"
+#include "world/actor/projectile/Fishing.hpp"
 
 namespace perlite {
     bool Session::InReach(int x, int y, int z) const {
@@ -193,13 +194,15 @@ namespace perlite {
                 SendInventory();
                 break;
             }
-            if (ThrowHeld())
+            if (ItemNameOf(inventory.Held().networkId) != "minecraft:fishing_rod" && ThrowHeld())
                 break;
             if ((sneaking && !inventory.Held().Empty()) || !server.UseBlock(*this, at.x, at.y, at.z)) {
                 if (!EquipHeldArmor()) {
                     const ItemStack& held = inventory.Held();
                     const std::string n = held.Empty() ? std::string() : ItemNameOf(held.networkId);
-                    if (!held.Empty() && (FoodOf(n) || n == "minecraft:bow")) {
+                    if (n == "minecraft:fishing_rod") {
+                        fishing::UseRod(server, *this);
+                    } else if (!held.Empty() && (FoodOf(n) || n == "minecraft:bow")) {
                         if (useTicks < 0)
                             StartUsing();
                     } else {
@@ -490,6 +493,8 @@ namespace perlite {
         if (held.Empty())
             return false;
         const std::string n = ItemNameOf(held.networkId);
+        if (n == "minecraft:fishing_rod")
+            return fishing::UseRod(server, *this);
         int type = -1;
         double speed = 1.5;
         float aimPitch = pitch;

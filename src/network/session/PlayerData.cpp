@@ -46,6 +46,7 @@ namespace perlite {
         }
         root.Set("Inventory", ItemListToNbt(inventory.main));
         root.Set("Armor", ItemListToNbt(inventory.armor));
+        root.Set("EnderChestInventory", ItemListToNbt(inventory.enderChest));
         root.Set("Offhand", ItemListToNbt(std::span<const ItemStack>(&inventory.offhand, 1)));
         root.SetString("PerliteName", name);
         return root;
@@ -89,6 +90,7 @@ namespace perlite {
         }
         ItemListFromNbt(root.Find("Inventory"), &inventory, inventory.main);
         ItemListFromNbt(root.Find("Armor"), &inventory, inventory.armor);
+        ItemListFromNbt(root.Find("EnderChestInventory"), &inventory, inventory.enderChest);
         ItemListFromNbt(root.Find("Offhand"), &inventory, std::span<ItemStack>(&inventory.offhand, 1));
     }
 }

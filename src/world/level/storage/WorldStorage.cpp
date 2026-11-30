@@ -704,6 +704,24 @@ namespace perlite {
         db.Put("player_server_" + id, Bytes(bytes));
     }
 
+    bool WorldStorage::LoadActors(int dimension, nbt::Value& data) const {
+        std::string value;
+        bool missing=false;
+        if(!db.Get("perlite:actors:v1:"+std::to_string(dimension),value,missing)) {
+            if(!missing)return false;
+            data=nbt::Value::Make(nbt::Compound);data.SetInt("Version",1);
+            auto list=nbt::Value::Make(nbt::List);list.listType=nbt::Compound;data.Set("Actors",std::move(list));return true;
+        }
+        if(value.size()>64*1024*1024)return false;
+        size_t used=0;
+        return nbt::Read(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(value.data()),value.size()),nbt::Encoding::LittleEndian,data,nullptr,&used)&&used==value.size();
+    }
+    void WorldStorage::SaveActors(int dimension,const nbt::Value& data) {
+        std::vector<uint8_t> bytes;nbt::Write(data,nbt::Encoding::LittleEndian,bytes);
+        if(bytes.size()>64*1024*1024) {LogError("Actor snapshot exceeds 64 MiB; preserving the previous saved snapshot");return;}
+        db.Put("perlite:actors:v1:"+std::to_string(dimension),Bytes(bytes));
+    }
+
     std::vector<nbt::Value> WorldStorage::LoadBlockEntities(int dimension, ChunkPos pos) const {
         std::vector<nbt::Value> out;
         std::string value;

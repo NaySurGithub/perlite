@@ -1,4 +1,5 @@
 #include "network/session/SessionInternal.hpp"
+#include "world/inventory/Durability.hpp"
 
 namespace perlite {
     void Session::SendInventory() {
@@ -199,6 +200,10 @@ namespace perlite {
         const int slot = ArmorSlotFor(held.networkId);
         if (slot < 0)
             return false;
+        if (!creative && inventory.armor[static_cast<size_t>(slot)].Enchant(27)>0) {
+            SendInventory();
+            return true;
+        }
         std::swap(held, inventory.armor[static_cast<size_t>(slot)]);
         if (!held.Empty())
             held.stackId = inventory.NewStackId();
@@ -269,7 +274,10 @@ namespace perlite {
         const int max = MaxDurability(held.networkId);
         if (max <= 0)
             return;
-        held.damage = static_cast<uint16_t>(std::min(max + 1, held.damage + amount));
+        static thread_local std::mt19937 wearRng{std::random_device{}()};
+        const int loss=durability::Loss(held,std::clamp(amount,0,max+1),false,wearRng);
+        if(!loss)return;
+        held.damage = static_cast<uint16_t>(std::min(max, static_cast<int>(held.damage) + loss));
         if (held.damage >= max) {
             held = ItemStack{};
             for (Session* s : server.PlayersIn(dimension))
@@ -277,8 +285,8 @@ namespace perlite {
         } else {
             held.stackId = inventory.NewStackId();
         }
-        SendSlot(inventory.selected);
-        SendHeldSelection();
+        if(inventory.offActive)SendInventory();
+        else {SendSlot(inventory.selected);SendHeldSelection();}
     }
 
     void Session::SendArmorSlot(int slot) {

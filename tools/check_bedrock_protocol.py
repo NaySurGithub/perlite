@@ -4,11 +4,17 @@
 A matching table does not establish wire format or gameplay parity. Perlite's
 locally patched type definitions are listed for review, not silently replaced.
 """
+import argparse
 import json
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
-upstream = json.loads((root / 'vendor/minecraft-data/protocol.json').read_text())['types']
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('protocol', type=Path, nargs='?', default=root / 'vendor/minecraft-data/protocol.json', help='Path to pinned Bedrock protocol.json from Minecraft-data')
+args = parser.parse_args()
+if not args.protocol.is_file():
+    parser.error('supply the path to data/bedrock/1.26.60/protocol.json in your external Minecraft-data checkout')
+upstream = json.loads(args.protocol.read_text())['types']
 local = json.loads((root / 'protocol/bedrock-1.26.60.json').read_text())['types']
 def ids(types):
     return types['mcpe_packet'][1][0]['type'][1]['mappings']

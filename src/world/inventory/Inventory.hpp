@@ -52,12 +52,14 @@ namespace perlite {
 
         std::array<ItemStack, kMainSlots> main;
         std::array<ItemStack, 4> armor;
+        std::array<ItemStack, 27> enderChest; // personal storage, never dropped on death
         ItemStack offhand;
         ItemStack cursor;
         ItemStack output;
         std::array<ItemStack, 54> craft; // the ui slots: crafting grid 28..40, station inputs (anvil 1, loom 9, grindstone 16, smithing 51..53, ...)
         std::vector<ItemStack> container;
         int containerKind = -1;
+        uint16_t crafterDisabled = 0; // authoritative disabled slots of the open crafter
         // Stations: the player's levels (for anvil and enchanting costs, set before each request),
         // the enchanting table's three offers and its bookshelves, the enchanting seed.
         int levels = 0;

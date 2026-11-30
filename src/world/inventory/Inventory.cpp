@@ -152,9 +152,13 @@ namespace perlite {
             return containerKind == 12 && slot == 15 ? &craft[15] : nullptr;
         case Container::BeaconPayment:
             return nullptr;
+        case Container::Crafter:
+            return containerKind == container::Crafter && slot >= 0 && slot < 9 && container.size() == 9 &&
+                !(crafterDisabled & (1u << slot)) ? &container[static_cast<size_t>(slot)] : nullptr;
         case Container::Container:
         case Container::Barrel:
         case Container::Shulker:
+            if (containerKind == container::Crafter) return nullptr;
             return container::GeneralStorage(containerKind) && slot >= 0 && slot < static_cast<int>(container.size())
                        ? &container[static_cast<size_t>(slot)]
                        : nullptr;
@@ -484,6 +488,7 @@ namespace perlite {
         work.output = {};
         if (request.actions.size() > 1024) return result;
 
+        const auto bound = [&](Container type,const ItemStack& s){return !creative&&type==Container::Armor&&!s.Empty()&&s.Enchant(27)>0;};
         const auto note = [&](const proto::StackRequestSlotInfo& info) {
             const auto key = std::make_pair(info.slotType.containerId, static_cast<int>(info.slot));
             if (!outputContainer(info.slotType.containerId) &&
@@ -499,8 +504,15 @@ namespace perlite {
                 ItemStack* dst = work.Resolve(a.destination.slotType.containerId, a.destination.slot);
                 if (!src || !dst || src == dst || !StackIdMatches(*src, a.source.stackId))
                     return result;
+                if (bound(a.source.slotType.containerId,*src))return result;
                 if (a.destination.slotType.containerId == Container::FurnaceOutput || outputContainer(a.destination.slotType.containerId))
                     return result;
+                if (work.containerKind == container::Shulker &&
+                    (a.destination.slotType.containerId == Container::Container || a.destination.slotType.containerId == Container::Shulker ||
+                     a.destination.slotType.containerId == Container::Barrel)) {
+                    const auto* item = BlockCatalog::Instance().ItemById(src->networkId);
+                    if (item && container::ShulkerName(item->name)) return result;
+                }
                 if (a.destination.slotType.containerId == Container::Armor &&
                     (ArmorSlotFor(src->networkId) != static_cast<int>(a.destination.slot) || a.count != 1 ||
                      !dst->Empty()))
@@ -517,9 +529,17 @@ namespace perlite {
                 if (!src || !dst || src == dst || !StackIdMatches(*src, a.source.stackId) ||
                     !StackIdMatches(*dst, a.destination.stackId))
                     return result;
+                if(bound(a.source.slotType.containerId,*src)||bound(a.destination.slotType.containerId,*dst))return result;
                 if (outputContainer(a.destination.slotType.containerId) || outputContainer(a.source.slotType.containerId) ||
                     a.destination.slotType.containerId == Container::FurnaceOutput || a.source.slotType.containerId == Container::FurnaceOutput)
                     return result;
+                const auto shulkerSlot = [&](Container type, const ItemStack& item) {
+                    if (work.containerKind != container::Shulker || item.Empty() ||
+                        (type != Container::Container && type != Container::Barrel && type != Container::Shulker)) return true;
+                    const auto* def = BlockCatalog::Instance().ItemById(item.networkId);
+                    return !def || !container::ShulkerName(def->name);
+                };
+                if (!shulkerSlot(a.destination.slotType.containerId, *src) || !shulkerSlot(a.source.slotType.containerId, *dst)) return result;
                 const auto fits = [](const ItemStack& s, int slot) {
                     return s.Empty() || (ArmorSlotFor(s.networkId) == slot && s.count == 1);
                 };
@@ -539,6 +559,7 @@ namespace perlite {
                 if (!src || !StackIdMatches(*src, a.source.stackId) || src->Empty() || src->count < a.count ||
                     a.count == 0)
                     return result;
+                if(bound(a.source.slotType.containerId,*src))return result;
                 if (a.typeId == Action::Drop) {
                     ItemStack out = *src;
                     out.count = a.count;
@@ -684,6 +705,7 @@ namespace perlite {
                 ItemStack* src = work.Resolve(a.source.slotType.containerId, a.source.slot);
                 if (!src || src->Empty() || src->count < a.count || a.count == 0 ||
                     !StackIdMatches(*src, a.source.stackId) || outputContainer(a.source.slotType.containerId)) return result;
+                if(bound(a.source.slotType.containerId,*src))return result;
                 consumed.push_back({a.source.slotType.containerId, a.source.slot, *src, a.count});
                 src->count = static_cast<uint16_t>(src->count - a.count);
                 if (src->count == 0)

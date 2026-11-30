@@ -33,6 +33,17 @@ namespace perlite {
         VanillaRangedAttack ranged, hardRanged;
     };
 
+    struct VanillaAnimal {
+        struct Food { std::string item; float amount = 0; };
+        int growTicks = 0;
+        int loveTicks = 600, breedCooldown = 6000;
+        bool requireTame = false, requireFullHealth = false, allowSitting = false;
+        bool goldenDandelion = false;
+        float tameChance = 0, tameHealth = 0;
+        std::vector<Food> feed, heal;
+        std::vector<std::string> breed, tame;
+    };
+
     struct VanillaEntity {
         std::string identifier;
         float width = 0, height = 0;           // adult collision box (0: not given)
@@ -43,6 +54,7 @@ namespace perlite {
         float speed = 0;                       // "minecraft:movement" (0: not given)
         float damage = -1;                     // "minecraft:attack" damage (-1: not given)
         VanillaBrain brain;
+        VanillaAnimal animal;
         std::vector<VanillaSize> sizes;        // size classes (slime, magma cube)
         std::vector<int> variants;             // appearance variants picked at spawn (rabbit coats)
     };

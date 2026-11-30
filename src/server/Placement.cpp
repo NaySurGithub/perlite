@@ -1,3 +1,4 @@
+#include "world/container/ContainerKind.hpp"
 // Placing blocks the way the client predicts them: the block faces the way the player looks or the
 // face they clicked, slabs and stairs go top or bottom by where the face was clicked, doors, beds and
 // tall plants take two blocks, and a block can replace water, grass or fire and keep the water when
@@ -222,6 +223,11 @@ namespace perlite {
                 f = Opposite(f); // the end rod numbers its sideways faces the other way round
             Put(states, "facing_direction", static_cast<int32_t>(f));
         }
+        if (bare == "crafter" && Has(states, "orientation")) {
+            const int front = Opposite(look3d);
+            const int top = front <= kUp ? look : kUp;
+            Put(states, "orientation", std::string(kFaceName[front]) + "_" + kFaceName[top]);
+        }
         if (Has(states, "minecraft:facing_direction"))
             Put(states, "minecraft:facing_direction", std::string(kFaceName[facingFor()]));
         if (Has(states, "minecraft:block_face"))
@@ -399,6 +405,7 @@ namespace perlite {
         // Water stays around a block that can hold it; anything else replaces the water.
         const bool keepWater = waterlog::Holds(block) && WaterSource(there);
         ApplyBlock(dim, tx, ty, tz, block);
+        if (ContainerKindOf(BlockRegistry::Instance().Name(block)) == container::Shulker) PlaceShulker(dim,tx,ty,tz,held,face);
         if (keepWater)
             SetLiquidAt(dim, tx, ty, tz, waterlog::Water());
         if (partner != BlockRegistry::kAir) {

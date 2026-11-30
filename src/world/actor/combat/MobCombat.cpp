@@ -1,4 +1,5 @@
 #include "world/actor/ActorInternal.hpp"
+#include "world/loot/BedrockLoot.hpp"
 
 namespace perlite {
     bool ActorManager::Hurt(Mob& m, float damage, double fromX, double fromZ, Session* by, float knockback) {
@@ -42,7 +43,7 @@ namespace perlite {
         }
         if (m.def->flags & mobflag::Panic)
             m.panicTicks = 60 + static_cast<int>(rng() % 40);
-        if (by && (m.def->flags & (mobflag::Neutral | mobflag::Hostile))) {
+        if (by && (m.tameOwner.empty()||m.tameOwner!=by->StorageId()) && (m.def->flags & (mobflag::Neutral | mobflag::Hostile))) {
             m.target = by->Id();
             m.angry = true;
         }
@@ -52,6 +53,8 @@ namespace perlite {
         }
         if (m.health <= 0)
             Die(m, by);
+        else if (!m.tameOwner.empty())
+            NotifyAnimal(m);
         return true;
     }
 
@@ -66,14 +69,6 @@ namespace perlite {
             return false;
         // Creative players deal normal damage; only the void and /kill bypass health.
         return Hurt(*m, damage, by.X(), by.Z(), &by, knockback);
-    }
-
-    bool ActorManager::Interact(Session& by, uint64_t entity) {
-        Mob* m = Find(entity);
-        if (!m)
-            return false;
-        (void)by;
-        return true;
     }
 
     void ActorManager::SetSize(Mob& m, int size) {
@@ -121,10 +116,23 @@ namespace perlite {
                                 java == "zombified_piglin" || java == "piglin" || java == "hoglin";
         if (m.baby && !zombieLike)
             return;
-        if (killer)
-            SpawnXpOrbs(m.x, m.y + 0.5, m.z, LootTables::MobXp(m.def->id, m.baby, hostile, rng));
         if (!server.RuleValue("domobloot"))
             return;
+        if (killer)
+            SpawnXpOrbs(m.x, m.y + 0.5, m.z, LootTables::MobXp(m.def->id, m.baby, hostile, rng));
+        bedrockloot::Context nativeContext;
+        nativeContext.entity=m.def->id;nativeContext.killedByPlayer=killer!=nullptr;nativeContext.killer=killer?"minecraft:player":"";
+        nativeContext.burning=m.burning;nativeContext.baby=m.baby;nativeContext.color=m.color;nativeContext.variant=m.variant;
+        nativeContext.difficulty=server.Config().difficulty;
+        if(killer)nativeContext.looting=killer->LastAttackItem().Enchant(14);
+        // Plugin-defined tables continue to take priority, including aliases for legacy mob IDs.
+        if(!m.def->wireId && std::string_view(m.def->id).starts_with("minecraft:") && !bedrockloot::LegacyOverride("entities/"+java)&&!bedrockloot::LegacyOverride("entities/"+std::string(m.def->id).substr(10))) {
+            const auto key=bedrockloot::EntityTable(m.def->id,m.sheared,m.size,m.variant);
+            if(auto native=bedrockloot::Roll(key,nativeContext,rng)) {
+                for(const auto& stack:*native)server.SpawnItem(stack,m.x,m.y+.5,m.z,(static_cast<int>(rng()%100)-50)/500.0,.2,(static_cast<int>(rng()%100)-50)/500.0,10,dimension);
+                return;
+            }
+        }
         std::vector<LootDrop> drops;
         const LootTables& loot = LootTables::Instance();
         if (loot.Has("entities/" + java)) {
@@ -163,6 +171,11 @@ namespace perlite {
                     drops.push_back({"minecraft:" + name, count});
             }
         }
+        if (std::string_view(m.def->id)=="minecraft:sheep") {
+            std::erase_if(drops,[](const LootDrop& d){return d.item=="minecraft:wool"||d.item.ends_with("_wool");});
+            static constexpr const char* colors[]={"white","orange","magenta","light_blue","yellow","lime","pink","gray","light_gray","cyan","purple","blue","brown","green","red","black"};
+            if(!m.sheared) drops.push_back({std::string("minecraft:")+colors[std::clamp(m.color,0,15)]+"_wool",1});
+        }
         for (const LootDrop& d : drops) {
             const CatalogItem* item = BlockCatalog::Instance().ItemByName(d.item);
             if (!item)
@@ -174,7 +187,7 @@ namespace perlite {
                 stack.networkId = item->networkId;
                 stack.count = static_cast<uint16_t>(std::min(left, limit));
                 left -= stack.count;
-                server.SpawnItem(stack, m.x, m.y + 0.5, m.z, (rng() % 100 - 50) / 500.0, 0.2, (rng() % 100 - 50) / 500.0, 10);
+                server.SpawnItem(stack, m.x, m.y + 0.5, m.z, (static_cast<int>(rng() % 100) - 50) / 500.0, 0.2, (static_cast<int>(rng() % 100) - 50) / 500.0, 10, dimension);
             }
         }
     }

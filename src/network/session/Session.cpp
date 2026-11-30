@@ -181,6 +181,12 @@ namespace perlite {
         case proto::ItemStackRequestPacket::kId:
             OnStackRequest(body);
             break;
+        case proto::ToggleCrafterSlotRequestPacket::kId: {
+            proto::ToggleCrafterSlotRequestPacket request;
+            if (state == State::InGame && Decode(body, request))
+                server.ToggleCrafterSlot(*this, request.position.x, request.position.y, request.position.z, request.slot, request.disabled);
+            break;
+        }
         case proto::MobEquipmentPacket::kId:
             OnMobEquipment(body);
             break;

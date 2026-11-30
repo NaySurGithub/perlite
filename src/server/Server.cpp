@@ -19,6 +19,7 @@
 #include "world/level/block/Blocks.hpp"
 #include "world/actor/ActorManager.hpp"
 #include "world/loot/Loot.hpp"
+#include "world/loot/BedrockLoot.hpp"
 #include "world/level/levelgen/vanilla/VanillaDimension.hpp"
 #include "world/level/levelgen/bedrock/BlockTraits.hpp"
 
@@ -162,6 +163,8 @@ namespace perlite {
             config.vanillaPackResolved = true;
             {
                 Recipes::Instance().SetPackDir(pack);
+                const auto lootCoverage=bedrockloot::Load(pack);
+                if(lootCoverage.read) LogInfo("Bedrock loot tables: " + std::to_string(lootCoverage.supported) + " of " + std::to_string(lootCoverage.read) + " parsed tables supported");
                 const size_t read = VanillaEntities::Instance().Load(pack);
                 if (read > 0) {
                     const size_t matched = MobRegistry::Instance().ApplyVanilla(VanillaEntities::Instance());
@@ -219,6 +222,14 @@ namespace perlite {
         spawnSettlePending = !levelLoaded;
 
         RegisterBuiltins();
+
+        if(storage)for(int d=0;d<kDimensionCount;++d) {
+            nbt::Value data;
+            if(!storage->LoadActors(d,data)||!MobsIn(d).LoadPersistent(data)) {
+                error="invalid or unsupported saved Perlite actors in dimension "+std::to_string(d)+"; restore a backup or migrate the actor data";
+                return false;
+            }
+        }
 
         std::string listenError;
         if (!loopback->Start(events, listenError)) {
@@ -707,7 +718,7 @@ namespace perlite {
     }
 
     void Server::SpawnItem(const ItemStack& stack, double x, double y, double z, double vx, double vy,
-                           double vz, int pickupDelay, int dimension) {
+                           double vz, int pickupDelay, int dimension, bool fromFishing) {
         if (stack.Empty())
             return;
         ItemEntity item;
@@ -721,6 +732,7 @@ namespace perlite {
         item.vy = vy;
         item.vz = vz;
         item.pickupDelay = pickupDelay;
+        item.fromFishing = fromFishing;
         item.dimension = dimension;
         itemEntities.push_back(item);
         for (Session* s : PlayersIn(dimension))
@@ -1066,8 +1078,7 @@ namespace perlite {
         for (const ItemEntity& item : itemEntities)
             if (item.dimension == joined.DimensionId())
                 joined.ShowItem(item);
-        if (joined.DimensionId() == kOverworld)
-            MobsIn(joined.DimensionId()).Show(joined);
+        MobsIn(joined.DimensionId()).Show(joined);
         SendWorldState(joined);
         plugins->Dispatch<abi::Event::PlayerJoin>({joined.Id(), joined.Name()});
         // Already logged above with the address; tell the players without a second console line.
@@ -1078,6 +1089,7 @@ namespace perlite {
     void Server::OnPlayerLeft(Session& left) {
         LogInfo(left.Name() + " lost connection: " + left.LeaveReason());
         LogInfo(left.Name() + " left the game");
+        CloseContainer(left);
         SavePlayer(left);
         for (Session* other : PlayersIn(left.DimensionId()))
             if (other != &left)
@@ -1261,10 +1273,12 @@ namespace perlite {
         if (old != block) {
             const int oldKind = ContainerKindOf(BlockRegistry::Instance().Name(old));
             const int newKind = ContainerKindOf(BlockRegistry::Instance().Name(block));
-            if (container::Persistent(oldKind) && oldKind != newKind)
+            const bool replaced = oldKind != newKind || ((oldKind == container::Shulker || oldKind == 0) && BlockRegistry::Instance().Name(old) != BlockRegistry::Instance().Name(block));
+            if ((container::Persistent(oldKind) || oldKind == container::EnderChest) && replaced)
                 DropContainer(dimension, x, y, z);
-            if (container::Automation(newKind) && oldKind != newKind)
+            if ((container::Automation(newKind) || newKind == container::Shulker) && replaced)
                 ContainerAt(dimension, x, y, z);
+            if (newKind == 0 && replaced) PairChestAt(dimension,x,y,z);
         }
         // The liquid layer follows the block: water stays where a waterlogged block is removed, and
         // goes where a block that cannot hold water takes its place.
@@ -1334,6 +1348,14 @@ namespace perlite {
                 const char* sound=name.ends_with("trapdoor")?(open?"TrapdoorOpen":"TrapdoorClose"):
                     name.ends_with("fence_gate")?(open?"FenceGateOpen":"FenceGateClose"):(open?"DoorOpen":"DoorClose");
                 for (auto* player:PlayersIn(p.dimension)) player->PlaySound(sound,p.x+0.5,p.y+0.5,p.z+0.5,BlockRegistry::Instance().Hash(block));
+            },
+            [this](Redstone::Pos p) {
+                const auto it=containers.find(container::BlockKey(p.x,p.y,p.z,p.dimension));
+                if(it==containers.end())return 0;
+                const auto key=ContainerViewKey(it->second);
+                int count=0;
+                for(auto* viewer:PlayersIn(p.dimension))if(viewer->openContainer==key)++count;
+                return std::min(count,15);
             }
         };
     }
@@ -1425,6 +1447,8 @@ namespace perlite {
                     s->SendBlockUpdate(at[0], at[1], at[2], BlockRegistry::Instance().Hash(block),
                                        static_cast<uint32_t>(at[3]));
                 if(world)for(const auto& [at,block]:pending.changes)if(at[3]==0) {
+                    const int kind=ContainerKindOf(BlockRegistry::Instance().Name(block));
+                    if (kind==container::Shulker || kind==container::Crafter || kind==0) SendContainerActor(*s, at[0],at[1],at[2]);
                     if(auto p=DecodePiston(block);p&&!p->head) {
                         nbt::Writer w(nbt::Encoding::Network);
                         WritePistonArm(w,at[0],at[1],at[2],p->sticky,MatchingPistonHead(*p,world->GetBlock(at[0]+p->x,at[1]+p->y,at[2]+p->z)));
@@ -1507,7 +1531,9 @@ namespace perlite {
                 return false;
             }
         }
-        DropContainer(dim, x, y, z);
+        const bool shulker = ContainerKindOf(name) == container::Shulker;
+        if (!shulker) DropContainer(dim, x, y, z);
+        if (shulker && by.Creative() && RuleValue("dotiledrops")) DropShulker(dim,x,y,z,current,true);
         if (!by.Creative() && RuleValue("dotiledrops")) {
             const ItemStack& held = by.Inventory().Held();
             const CatalogItem* tool = held.Empty() ? nullptr : BlockCatalog::Instance().ItemById(held.networkId);
@@ -1536,12 +1562,23 @@ namespace perlite {
                                float explosionRadius, Session* by, int fortune, int silkTouch) {
         static std::mt19937 rng{std::random_device{}()};
         const std::string name = BlockRegistry::Instance().Name(block);
+        if (ContainerKindOf(name) == container::Shulker) { DropShulker(dim,x,y,z,block,false); return; }
         const LootBlock view = LootTables::ViewOf(name, BlockRegistry::Instance().States(block));
         const std::string key = "blocks/" + view.java;
         std::vector<LootDrop> drops;
         const LootTables& loot = LootTables::Instance();
         if (!LootTables::CanHarvest(name, tool) && explosionRadius <= 0)
             return;
+        bedrockloot::Context nativeContext; nativeContext.explosionRadius=explosionRadius;
+        nativeContext.difficulty=config.difficulty; nativeContext.killedByPlayer=by!=nullptr;
+        if(!bedrockloot::LegacyOverride(key)) {
+            if(auto native=bedrockloot::Roll("blocks/"+view.bedrock,nativeContext,rng)) {
+                std::uniform_real_distribution<double> jitter(-0.25,0.25);
+                for(const auto& stack:*native)SpawnItem(stack,x+.5+jitter(rng),y+.25,z+.5+jitter(rng),jitter(rng)*.4,.2,jitter(rng)*.4,10,dim);
+                if(explosionRadius<=0)if(const int xp=LootTables::BlockXp(view.java,silkTouch,rng);xp>0)SpawnXp(dim,x+.5,y+.5,z+.5,xp);
+                return;
+            }
+        }
         if (loot.Has(key)) {
             LootContext ctx;
             ctx.rng = &rng;
@@ -1578,7 +1615,7 @@ namespace perlite {
             }
         }
         if (explosionRadius <= 0)
-            if (const int xp = LootTables::BlockXp(view.java, 0, rng); xp > 0)
+            if (const int xp = LootTables::BlockXp(view.java, silkTouch, rng); xp > 0)
                 SpawnXp(dim, x + 0.5, y + 0.5, z + 0.5, xp);
     }
 

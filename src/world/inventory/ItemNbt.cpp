@@ -1,6 +1,8 @@
 #include "world/inventory/ItemNbt.hpp"
 
 #include "world/level/block/BlockCatalog.hpp"
+#include "world/container/ContainerKind.hpp"
+#include "world/level/storage/WorldStorage.hpp"
 
 #include <algorithm>
 
@@ -54,6 +56,11 @@ namespace perlite {
         nbt::Value item = nbt::Value::Make(nbt::Compound);
         const CatalogItem* catalog = BlockCatalog::Instance().ItemById(stack.networkId);
         item.SetString("Name", catalog ? catalog->name : std::string());
+        if (catalog && container::ShulkerName(catalog->name) && catalog->block) {
+            auto block=nbt::Value::Make(nbt::Compound);
+            block.SetString("name",catalog->name);block.Set("states",nbt::Value::Make(nbt::Compound));
+            block.SetInt("version",WorldStorage::kBlockStateVersion);item.Set("Block",std::move(block));
+        }
         item.SetByte("Count", static_cast<int8_t>(std::min<int>(stack.count, 127)));
         // Bedrock saves auxiliary data in the root's Damage and durability in tag.Damage.
         item.SetShort("Damage", static_cast<int16_t>(stack.meta));

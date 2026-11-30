@@ -563,3 +563,351 @@ redstone TNT priming, replacement of an occupied machine and inventory metadata
 across restart. The redstone unit test also checks both door halves, power-edge
 state changes and the unpowered manual trapdoor case. Test success establishes
 these scenarios, not all possible survival mechanics or retail client parity.
+
+## Source-only portable storage and crafter revision
+
+This release supersedes earlier archive packaging instructions: it contains only
+Perlite's source, existing project data, build scripts, documentation and tests.
+No dependency checkout is distributed in `vendor/`. The normal pinned dependency
+fetch workflow remains available; disconnected builds may instead point CMake at
+separately extracted checkouts as documented in the README. In particular the
+`CPM_miniz_SOURCE` option accepts the original standalone miniz CMake project.
+NetherNet remains mandatory for the public standalone server; private loopback
+is retained for embedded singleplayer and regression tests.
+
+Portable storage now includes shulker boxes with 27 slots, metadata-preserving
+item/block serialization, placement-facing data, ordinary lid obstruction and
+rejection of nested shulkers. A filled box's inventory is carried in the dropped
+item rather than ejected as independent items. Ender Chests use a separate
+27-slot inventory per player, saved in player data and retained across death;
+viewers do not share an inventory. Double chests use two independent 27-slot
+records with reciprocal pairing coordinates and `pairlead`, expose one 54-slot
+view, synchronize concurrent viewers, and preserve the surviving half's items
+on a break. The transfer engine and comparator fullness calculation handle both
+loaded halves, including cross-chunk pairs. Reference probing on BDS 1.26.65.1
+confirmed shulker and double-chest capacities, a single portable-box drop, and
+the stored actor pairing fields. Exact client animations, all lid collision
+shapes and pairing edge cases (including partially imported worlds) are not
+certified. Trapped-chest power emission is not implemented by this change.
+
+Crafters now have nine slots, persistent disabled-slot masks, a dedicated window
+and validated toggle/stack-request handling, shared inventory synchronization,
+shaped (including shifted and mirrored) and shapeless recipe matching, recipe
+byproducts, a rising-edge activation delay, front-side container insertion or
+item ejection, comparator occupancy output and balanced hopper filling of enabled
+slots. The reference observed one output per power pulse and no additional
+output on continuously held power, for log-to-planks and planks-to-sticks recipes.
+The `crafting` visual flag was true eight ticks after activation and false by
+28 ticks. Perlite uses a bounded four-tick delay and eight-tick visual state,
+which are not a certified exact BDS tick schedule. Crafter placement orientation,
+recipe priority for ambiguous recipes, special dynamic recipes, short-pulse
+ordering, unloaded-target scheduling and actual retail-client GUI behavior
+remain unverified. The BDS Script API did not expose crafter inventory or slot
+toggle operations; the probe populated the grid with `replaceitem` instead.
+Its `disabled:false` initial observation means no accessible script container,
+not a reference test of toggling disabled slots. The stored BDS `disabled_slots`
+field was inspected directly as a short integer. The Perlite loopback test
+exercises toggle and inventory packets independently.
+
+The two reference fixtures are `tests/fixtures/bds_1.26.65.1_portable_storage_observations.json`
+and `tests/fixtures/bds_1.26.65.1_crafter_observations.json`. Reproduce them using
+`python tools/bds_automation_probe.py <isolated-bds-directory> <output.json>
+--probe portable_storage --probe crafter --isolated-offline-reference` only in a
+stopped disposable BDS extraction in a network-isolated test environment.
+A fresh replay reproduced all six recorded observation objects exactly.
+
+Terrain and entity generation were not changed in this revision. The prior
+142/267 feature-rule coverage and 5,722/6,144 sampled primary block identifiers
+remain historical, limited measurements, not a whole-game parity score. Full
+BDS equivalence is still incomplete; exact generation across all dimensions,
+full entity behavior and interactions, hopper minecarts and remaining special
+redstone, complete special item/station behavior, BDS-world import, and retail
+client/Windows compatibility remain unfinished or unverified.
+
+### Final verification for the source-only revision
+
+The complete Linux NetherNet-enabled standalone executable and shared embedding
+library linked successfully with the supplied dependencies. The verification
+build uses Release with C++ `-O0 -DNDEBUG` and C `-O1 -DNDEBUG` as in earlier
+revisions; it does not establish optimized performance or Windows support.
+CTest completed in 38.17 seconds: 32 passed, zero failed, one pack-dependent
+skip. The skipped world-switch test passed separately against the actual
+imported BDS behavior pack, so all 33 registered tests passed across the two
+runs. Crafting, automation, portable storage and crafter tests also passed
+separately with the actual pack. The storage test exercises nested-box
+rejection, filled-box break/place/reopen and restart, independent player Ender
+Chest inventories, blocked lids, cross-chunk double chests, shared viewers,
+transfer into a paired chest and breaking one half. The crafter test exercises
+real stack request and slot-toggle packets, persistent disabled-slot masks,
+shared viewers, power pulses, held power, shifted shaped recipes, invalid
+recipes, full-output-container ejection, balanced hopper input and restart.
+The protocol audit reports 254 matching packet ID mappings and 26 locally
+modified type definitions, not wire-level parity. Logs are under
+`docs/verification/storage-crafter-*`.
+
+A separate source-only checkout without `vendor/` successfully configured with
+all six dependencies located outside the source tree; the original supplied
+miniz source also built as an external CMake target. The full integration test
+build used the existing local dependency checkouts. This is not a claim of a
+second full build from the final ZIP, and the ordinary remote fetch path was
+not tested due to unavailable GitHub access. No vendor library source, compiled
+binary, or BDS binary is packaged in this release.
+
+## Animal gameplay, actor persistence and trapped chests
+
+Entity-use inventory transactions now reach the server-side animal interaction
+handler rather than doing nothing. For cows, sheep, pigs, chickens, mooshrooms,
+goats, rabbits, wolves and cats it reads ageable, breedable, tameable and
+healable component parameters from the imported vanilla entity definitions,
+with a bounded built-in fallback for these nine animals. It supports ordinary
+same-species mating, food-driven growth, age and breeding cooldowns, chicken egg
+laying, animal naming, milk buckets, ordinary mooshroom stew, shearing adult
+sheep, sheep dye colors and grass-driven wool regrowth. Shearing a mooshroom
+transforms it into a cow and drops five corresponding mushrooms, based on the
+pack shear loot tables. Wolves and cats have account-bound taming, collar
+colors, sitting and following, food healing and tame-state health updates.
+Mating uses reciprocal nearby partners in loaded chunks, a bounded courtship
+interval and a single birth; the result is persistent and gains the baby state.
+Young supported animals can follow a nearby adult of their species. Other
+pack-defined ageable animals can mature and, if their component permits it,
+respond to golden dandelions; this does not activate their specialized
+breeding or taming logic. The growth pause and resume logic resets the full
+growth timer and applies a two-second interaction cooldown. This follows the
+pack `pause_growth_items`/`reset_growth_items` fields and the published
+[golden dandelion documentation](https://minecraft.wiki/w/Golden_Dandelion).
+The exact retail-client particle and animation behavior is not certified.
+
+The new actor snapshot stores persistent, living, non-plugin ordinary mobs
+in LevelDB per dimension, with identifier, unique ID, position, health,
+size, color, name, owner account, age, growth pause, cooldowns and equipment
+identifier. On restart, it restores those actors without generating fresh
+IDs and advances the allocator to avoid collisions. Unsupported snapshots
+and read/parse failures abort startup, preserving the previous saved actor
+record. Nonpersistent mobs, transient entities, projectiles, the dragon,
+plugin-defined actors and complete active AI state are outside this snapshot.
+The format is versioned and Perlite-specific (`perlite:actors:v1:<dimension>`),
+not native BDS `actorprefix`/`digp` import or export. Loading all persistent
+actors into memory is also not the BDS chunk-scoped actor paging model.
+
+Trapped chests now have viewer-count power (bounded to 15), with separate
+comparator fullness and strong output into the block below. Open/close
+notifications cover both halves of a paired chest and intermediate viewer
+counts, instead of firing only at first open and last close. This revision
+checks viewer behavior with Perlite's loopback clients, not a retail BDS
+client capture.
+
+The reproducible BDS 1.26.65.1 animal probe records initial baby/adult
+components, forced cow maturation, sheep shearing/regrowth and tamed wolf/cat
+maximum health (40/20 versus wild 8/10). It ran twice on fresh disposable
+worlds with identical three observation objects. It triggers the BDS entity
+component events via Script API; it is not a reference test of feeding,
+interaction packets or exact natural AI schedules. See
+`tests/fixtures/bds_1.26.65.1_animals_observations.json`, and reproduce with
+`python tools/bds_automation_probe.py <isolated-bds-directory> <output.json>
+--probe animals --isolated-offline-reference` in a stopped disposable BDS
+environment with network isolation. No proprietary BDS binary or pack is
+included.
+
+Special breeding behaviors (horses/donkeys/mules, bees, turtles, foxes,
+pandas, armadillos, villagers, etc.), exact gene/color inheritance, wolf
+armor and combat assistance, pet teleportation, rabbit/other specialized AI,
+suspicious stew flower effects, exact shearing and grazing schedules, climate
+specific sheep color distributions, and native BDS actor storage remain
+unimplemented or unverified. Terrain generation is unchanged from the
+previous revision. NetherNet remains mandatory as the public transport and
+the ordinary Overworld remains Bedrock-only. The source distribution omits
+third-party dependency source trees and uses the existing external-path
+configuration. This is not complete drop-in BDS parity.
+
+### Final verification for this revision
+
+The full Linux NetherNet-enabled standalone executable, embedded shared
+library and all test executables compiled and linked in the existing local
+integration build (Release configuration, C++ `-O0 -DNDEBUG`, C
+`-O1 -DNDEBUG`). CTest reported 33 passed, no failures and one pack-dependent
+skip in 43.13 seconds; the separate actual-BDS-pack run passed all six
+selected tests, including the skipped world-switch test. Thus all 34
+registered tests passed across the two final-source runs. The animal test
+also passed directly with 129 actual pack entity definitions loaded. Its
+loopback inventory packets exercise milk return, dyes, shearing and regrowth,
+name tags, cow courtship/birth and cooldowns, baby feeding and growth pause,
+chicken eggs, wolf/cat taming and pet healing, ownership/sitting, ordinary
+mooshroom stew and shearing transformation, multi-dimension actor restart
+persistence and rejection/preservation of a corrupt snapshot. The extended
+portable-storage test verifies paired trapped chests at zero, one and two
+viewers, including inventory changes, closure and breaking a chest.
+
+A separate source-only checkout successfully configured against the six
+external dependency paths (the original supplied miniz checkout included).
+The full build above used the existing local checkouts, rather than a second
+full build from the source-only archive. See `docs/verification/animal-*` for
+final test and configure logs and BDS probe replay. Neither Windows builds
+nor retail-client end-to-end behavior were verified. No dependencies or
+compiled outputs are included in the archive.
+
+## Native Bedrock loot evaluator (loot/gameplay revision)
+
+The server previously primarily evaluated a built-in Java-format loot corpus,
+including for mob deaths and generated containers. This revision introduces a
+separate Bedrock schema interpreter in `src/world/loot/BedrockLoot.*`. At
+startup it loads the `loot_tables` directory of the imported vanilla behavior
+pack and resolves nested table references. Empty-object BDS tables explicitly
+mean no loot. Cycles, absent referenced tables, unsupported conditions or
+functions, and malformed ranges are not silently interpreted as empty results.
+An unsuccessful roll does not consume the caller's random generator or publish
+partial drops. The pre-existing loot evaluator remains the fallback when a
+native table cannot be evaluated. Existing plugin loot overrides still take
+precedence.
+
+Supported operations include weighted pools and entries, nested loot tables,
+roll ranges, count modifiers, looting and difficulty chances, player-kill and
+burning conditions, variant and color selection, explosion decay, conditional
+smelting, legacy auxiliary identifiers, potion and ominous-bottle metadata,
+explicit enchantments, armor trims, and bounded remaining-durability
+fractions. The evaluator produces catalog-based `ItemStack`s with metadata
+and stack limits. These are wired into ordinary mob death, supported block
+loot and generated chest/barrel inventories, not only a standalone parser.
+Container generation will not replace an already attached inventory. Silk
+touch no longer erroneously awards block mining XP, and `doMobLoot` also
+suppresses death XP. Slime and magma-cube loot respects their modeled size
+classes. The actor-killer, pet-kill, vehicle, and mark-variant context is not
+fully populated for all runtime events; supporting an individual condition in
+the evaluator is not proof of the corresponding mechanic's parity.
+
+The supplied BDS 1.26.65.1 pack contains 309 loot documents; all parse and
+251 pass the evaluator's supported-schema check (58 remain unsupported).
+In the actual-pack test, each of those 251 tables completed 64 seeded sample
+rolls with varying difficulty, looting, burning, color and variant context
+(16,064 rolls total, zero failures). This is schema and sampled evaluation
+coverage, not proof that the tables' random distribution or every in-game
+call site matches BDS, nor that unsupported tables can be used as-is.
+Regression checks also exercise native block/mob drops, plugin override
+precedence, generated chest inventories opened through a loopback session,
+NBT round trips, empty tables, nested references, fixed durability, weighted
+pools, and rejection without RNG consumption. Cow, sheep, wool-slab and bonus
+chest tables were separately sampled 128 times from the actual pack.
+
+The `loot` reference probe uses a disposable BDS world with a small authored
+test behavior pack. It observed that `set_damage` at 0.25 gives a diamond
+pickaxe with 1,170 damage of 1,561 maximum, and that `specific_enchants`
+produces an enchanted book with Sharpness III. It also confirmed the older
+loot identifiers `minecraft:map` and `minecraft:netherStar` resolve to
+`minecraft:filled_map` and `minecraft:nether_star`. The bonus-chest result
+is a random sample, not a fixed same-seed loot reference. Reproduce with
+`python tools/bds_automation_probe.py <isolated-bds-directory> <output.json>
+--probe loot --isolated-offline-reference` in a stopped disposable BDS
+extraction with network isolation. Reference observations (not Mojang's
+pack, executable, or assets) are stored in
+`tests/fixtures/bds_1.26.65.1_loot_observations.json`.
+
+Remaining native loot gaps include biome-tag and regional-difficulty
+conditions, arbitrary entity/property contexts, tier pools, random
+enchantments and enchanting gear, exploration-map creation and map content,
+suspicious-stew effects, banner details, fishing and other not-yet-implemented
+gameplay entry points, exact BDS RNG and seed-dependent container slot
+layout. Additional externally supplied custom structure-pack native loot is
+not loaded by this revision's vanilla-pack evaluator. The pre-existing
+fallback still differs from BDS. Terrain, structure generation, transport,
+and the protocol revision are unchanged in this update. Full BDS drop-in
+replacement remains unverified and incomplete.
+
+### Final verification for the loot/gameplay revision
+
+The full Linux standalone server with mandatory NetherNet, embedded shared
+library and registered test targets linked successfully. The complete CTest
+run passed 34 tests, with zero failures and one pack-dependent world-switch
+skip (68.21 seconds). The separate run with the actual BDS behavior pack
+passed all seven selected tests, including world switching, animal gameplay,
+crafting, storage, automation, crafters and native loot (48.20 seconds).
+Thus all 35 registered tests passed across the two runs. The direct loot
+pack audit (`tests/bedrock_loot_test --pack`) also passed with 16,064 sample
+rolls and zero runtime failures. Two fresh BDS reference runs reproduced
+the durability and specific-enchantment observations exactly; the later run
+also recorded the legacy item aliases. A separate source-only checkout
+configured successfully using all six external dependency paths. Full
+compilation used the existing local dependency checkouts. Windows and
+retail-client end-to-end compatibility remain unverified. See
+`docs/verification/loot-*` for the build, regression and reference evidence.
+
+## Fishing and equipment enchantments (fishing revision)
+
+The inventory transaction path now recognizes ordinary rod casts and reels.
+A fishing hook is a transient server-side projectile with an owning player;
+only one hook per player is allowed, and switching away from its rod, leaving
+its dimension, dying, moving out of range, or unloading its chunk removes it.
+Hooks sweep through loaded blocks, bob at the water surface, report bite
+and tease entity events, track a timed bite window, and reel in a caught
+item with its metadata intact. The server sets the fishing flag on dropped
+item packets. The implementation has basic Lure/rain wait adjustments,
+Luck of the Sea loot weighting, jungle versus ordinary fishing loot dispatch,
+solid-block snagging, limited mob snagging, experience rewards, and rod wear.
+It does not generate chunks on behalf of a fishing hook. If the native
+fishing tables are unavailable it uses a small fish-only fallback; plugin
+legacy loot overrides remain supported. The timers, movement, sky/weather
+checks, hooked-item/player behavior, sound and animation timing, and exact
+retail-client fishing protocol have not been matched against BDS yet.
+
+The native loot evaluator now handles `enchant_with_levels` and
+`enchant_randomly` using the existing equipment enchantment registry,
+including eligibility, level ranges, weights, and incompatibility checks.
+Enchanted books, damaged fishing rods, bows and enchanted equipment can
+therefore be generated from Bedrock treasure and chest tables. The registry
+and enchanting algorithm remain approximations, with Lunge/spear-specific
+and other special behavior still absent. The source does not claim that the
+BDS random selection distribution is reproduced exactly. The evaluator also
+resolves legacy banner-pattern value 6 to `minecraft:piglin_banner_pattern`
+and ignores durability modifiers for non-damageable items, as observed in
+BDS. These are exercised by the pack audit.
+
+Unbreaking now reduces individual tool, shield and armor wear trials;
+Mending consumes picked-up experience to repair a randomly selected damaged
+eligible equipped item, rather than applying to command-granted experience
+or ordinary backpack items. Curse of Binding prevents survival inventory
+removal and quick-equip replacement of bound armor. Curse of Vanishing
+removes cursed death drops when keep-inventory is off. These mechanics are
+covered by a packet-driven fishing and equipment regression. Detailed BDS
+wear, repair, armor combat and RNG parity remain unverified.
+
+A local BDS 1.26.65.1 treasure probe sampled the actual `gameplay/fishing/treasure`
+table in two fresh disposable flat worlds (64 rolls each). Both included
+enchanted rods, bows and books, as well as name tags, saddles and nautilus
+shells. The probe observes random outcomes, not fixed same-seed parity.
+The earlier sample also contained a Lunge III enchanted book, an example
+of the newer enchantment registry behavior still missing here. The final
+probe additionally checked the legacy compass and piglin banner pattern
+cases. The final sample is included at
+`tests/fixtures/bds_1.26.65.1_fishing_treasure_observations.json`.
+Run the reference probe in a stopped, disposable, network-isolated BDS
+extraction with `python tools/bds_automation_probe.py <bds-directory>
+<output.json> --probe fishing_loot --isolated-offline-reference`.
+
+The new `server_fishing_test` checks the actual loopback item-use path,
+owner metadata, hook spawn, entry into water, bite event, catch item packet,
+rod damage, missed bite, cancellation, solid snag, remote cleanup, Mending
+experience pickup, Unbreaking sampling, Binding and Vanishing. Its `--pack`
+mode also samples 512 treasure rolls and 512 rolls each of the normal and
+jungle fishing graph with varying luck. The actual pack audit loaded 309
+native loot documents; 270 pass the supported-schema check (previously 251).
+All 270 tables completed 64 sample rolls each (17,280 total) without a runtime
+failure. The remaining 39 tables require further native support; the sample
+count is not a general BDS parity measurement.
+
+NetherNet remains the mandatory public standalone transport. The Java
+Overworld generator remains removed, and dependencies must be provided
+externally. This revision does not finish BDS terrain, structure, entity,
+redstone, world import, retail client or other gameplay parity.
+
+### Final verification for the fishing revision
+
+The complete Linux NetherNet-enabled standalone, shared/embedded library,
+and test targets compiled and linked successfully. A final incremental
+rebuild included the changed inventory, health, loot and fishing objects.
+The main CTest run passed 35 tests with zero failures and one pack-dependent
+world-switch skip (30.41 seconds); the separate actual-BDS-pack run passed
+all eight selected tests, including world switching (41.93 seconds).
+All 36 registered tests passed across the two runs. The direct fishing
+`--pack` and native-loot `--pack` regressions also passed. The clean
+source-only configuration with the six external dependency paths succeeded;
+full compilation used the existing local checkouts. See
+`docs/verification/fishing-*` for the actual logs and probe samples.
+Windows builds and retail-client end-to-end behavior remain unverified.

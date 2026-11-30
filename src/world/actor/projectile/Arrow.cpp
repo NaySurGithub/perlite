@@ -3,6 +3,7 @@
 // fast arrow cannot pass through anything; the nearest hit wins. Arrows stick in blocks and can be
 // picked up; the thrown ones break where they land and do their thing.
 #include "world/actor/ActorInternal.hpp"
+#include "world/actor/projectile/Fishing.hpp"
 
 namespace perlite {
     namespace {
@@ -13,7 +14,10 @@ namespace perlite {
             static const MobDef pearl{"minecraft:ender_pearl", 0.25f, 0.25f, 1, 0, 0, 0, "", "", ""};
             static const MobDef bottle{"minecraft:xp_bottle", 0.25f, 0.25f, 1, 0, 0, 0, "", "", ""};
             static const MobDef fireball{"minecraft:dragon_fireball", 1.0f, 1.0f, 1, 0, 0, 0, "", "", ""};
+            static const MobDef hook{"minecraft:fishing_hook", 0.25f, 0.25f, 1, 0, 0, 0, "", "", ""};
             switch (type) {
+            case fishing::Hook:
+                return &hook;
             case projectile::Arrow:
                 return &arrow;
             case projectile::Snowball:

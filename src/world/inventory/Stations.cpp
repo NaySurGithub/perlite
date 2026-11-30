@@ -1,6 +1,7 @@
 // The rules of the crafting stations that are more than a recipe: the enchanting table's offers
 // (the game's cost and selection), the anvil's cost and merging, brewing, and armour trims.
 #include "world/inventory/Inventory.hpp"
+#include "world/inventory/LootEnchant.hpp"
 
 #include "world/level/block/BlockCatalog.hpp"
 #include "world/level/levelgen/vanilla/JavaRandom.hpp"
@@ -218,6 +219,44 @@ namespace perlite {
             out.push_back(std::move(offer));
         }
         return out;
+    }
+
+    std::vector<std::pair<int16_t,int16_t>> RandomLootEnchants(int16_t item,int levels,bool treasure,bool single,std::mt19937& rng) {
+        std::vector<std::pair<int16_t,int16_t>> chosen;
+        const auto n=NameOf(item);const bool book=n=="book"||n=="enchanted_book";
+        const int slots=book?~0:SlotsOf(n);
+        if(!slots)return chosen;
+        const auto draw=[&](int a,int b){return std::uniform_int_distribution<int>(a,b)(rng);};
+        const int ench=std::max(1,Enchantability(n));
+        int power=std::clamp(levels,0,100)+1+draw(0,ench/4)+draw(0,ench/4);
+        const double spread=(std::generate_canonical<double,53>(rng)+std::generate_canonical<double,53>(rng)-1)*0.15;
+        power=std::max(1,static_cast<int>(std::lround(power*(1+spread))));
+        const auto available=[&]{
+            std::vector<std::pair<const EnchantInfo*,int>> out;
+            for(const auto& e:kEnchants){
+                // Structure-specific enchantments are not generic treasure enchants.
+                if((e.treasure&&!treasure)||e.id==36||e.id==37||e.id==38||!(e.slots&slots))continue;
+                bool conflict=false;
+                for(const auto& [id,l]:chosen){
+                    const auto* other=Info(id);
+                    if(id==e.id||(other&&other->group&&other->group==e.group&&!((id==31&&e.id==32)||(id==32&&e.id==31))))conflict=true;
+                    if((e.id==30&&(id==31||id==32))||(id==30&&(e.id==31||e.id==32)))conflict=true;
+                }
+                if(conflict)continue;
+                if(single){out.emplace_back(&e,e.maxLevel);continue;}
+                for(int l=e.maxLevel;l>0;--l){const int lo=e.minBase+(l-1)*e.minPer;if(power>=lo&&power<=lo+e.span){out.emplace_back(&e,l);break;}}
+            }return out;
+        };
+        const auto pick=[&](const auto& list){
+            if(list.empty())return false;
+            if(single){const auto& [e,l]=list[static_cast<size_t>(draw(0,static_cast<int>(list.size())-1))];chosen.emplace_back(e->id,draw(1,l));return true;}
+            int total=0;for(const auto& [e,l]:list)total+=e->weight;
+            int roll=draw(1,total);for(const auto& [e,l]:list)if((roll-=e->weight)<=0){chosen.emplace_back(e->id,l);return true;}
+            return false;
+        };
+        if(!pick(available()))return chosen;
+        if(!single)while(draw(0,49)<=power){if(!pick(available()))break;power/=2;}
+        return chosen;
     }
 
     ItemStack AnvilResult(const ItemStack& left, const ItemStack& right, const std::string& rename, int& cost, int& materialUsed) {

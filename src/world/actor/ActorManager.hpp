@@ -1,6 +1,7 @@
 #pragma once
 #include "world/actor/mob/MobDef.hpp"
 #include "world/actor/ai/GroundNavigation.hpp"
+#include "protocol/NbtTree.hpp"
 
 #include <array>
 #include <atomic>
@@ -60,6 +61,13 @@ namespace perlite {
         bool burning = false;
         bool persistent = false;
         bool baby = false;
+        int growTicks = -1, loveTicks = 0, breedCooldown = 0, eggTicks = -1;
+        bool sheared = false, growthPaused = false;
+        int color = -1;
+        int grazeTicks = 0, mateTicks = 0, growthItemCooldown = 0;
+        uint64_t mate = 0;
+        std::string tameOwner, customName; // persistent account identity, never a connection id
+
         int fuse = -1;
         int age = 0;
         int burnTicks = 0;
@@ -145,6 +153,8 @@ namespace perlite {
         bool Attack(Session& by, uint64_t entity, float damage, float knockback = 0.4f);
         void SpawnXpOrbs(double x, double y, double z, int amount);
         bool Interact(Session& by, uint64_t entity);
+        nbt::Value SavePersistent() const;
+        bool LoadPersistent(const nbt::Value& root);
         Mob* Find(uint64_t id);
         const std::list<Mob>& All() const { return mobs; }
         size_t Count() const { return mobs.size(); }
@@ -154,6 +164,11 @@ namespace perlite {
     private:
         void Physics(Mob& m);
         void Think(Mob& m);
+        void TickAnimal(Mob& m);
+        bool AnimalGoal(Mob& m);
+        void InitAnimal(Mob& m);
+        void DropAnimalItem(Mob& m,const std::string& item,int count);
+        void NotifyAnimal(Mob& m);
         void Navigate(Mob& m,double& x,double& y,double& z);
         void Broadcast(Mob& m, bool force);
         void Die(Mob& m, Session* killer);

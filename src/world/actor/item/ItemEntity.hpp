@@ -14,6 +14,7 @@ namespace perlite {
         int pickupDelay = 10;
         bool unsent = false; // moved since its position was last sent
         bool onGround = false;
+        bool fromFishing = false;
         int dimension = 0;
     };
 }

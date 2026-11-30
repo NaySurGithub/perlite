@@ -197,6 +197,57 @@ namespace perlite {
             return b;
         }
 
+        std::string AnimalItem(std::string name) {
+            if (name.starts_with("minecraft:")) name.erase(0, 10);
+            if (name == "fish") name = "cod";
+            else if (name == "cooked_fish") name = "cooked_cod";
+            else if (name == "clownfish") name = "tropical_fish";
+            else if (name == "muttonRaw") name = "mutton";
+            else if (name == "muttonCooked") name = "cooked_mutton";
+            else if (name == "appleEnchanted") name = "enchanted_golden_apple";
+            return name.empty() ? name : "minecraft:" + name;
+        }
+        VanillaAnimal ReadAnimal(const json::Value& entity) {
+            VanillaAnimal a;
+            const auto seconds=[](double s,int fallback) {
+                return std::isfinite(s)&&s>0 ? static_cast<int>(std::clamp(s*20,1.0,1728000.0)) : fallback;
+            };
+            auto foods=[](const json::Value& v,auto&& fn) {
+                if(v.IsArray()) { for(const auto& item:v.items) fn(item); }
+                else if(v.IsString()||v.IsObject()) fn(v);
+            };
+            auto read=[&](const json::Value& group) {
+                const auto& age=group["minecraft:ageable"];
+                if(age.IsObject()) {
+                    a.growTicks=seconds(age["duration"].Number(1200),24000);
+                    bool pause=false,reset=false;
+                    foods(age["pause_growth_items"],[&](const auto& f){if(AnimalItem(f.IsString()?f.String():f["item"].String())=="minecraft:golden_dandelion")pause=true;});
+                    foods(age["reset_growth_items"],[&](const auto& f){if(AnimalItem(f.IsString()?f.String():f["item"].String())=="minecraft:golden_dandelion")reset=true;});
+                    a.goldenDandelion|=pause&&reset;
+                    foods(age["feed_items"],[&](const auto& f) { auto n=AnimalItem(f.IsString()?f.String():f["item"].String()); if(!n.empty())a.feed.push_back({n,static_cast<float>(std::clamp(f["growth"].Number(.1),0.0,1.0))}); });
+                }
+                const auto& breed=group["minecraft:breedable"];
+                if(breed.IsObject() && !breed["causes_pregnancy"].Bool() && breed["breeds_with"].IsObject() && breed["breeds_with"][entity["description"]["identifier"].String()].IsObject()) {
+                    a.requireTame=breed["require_tame"].Bool(); a.requireFullHealth=breed["require_full_health"].Bool();a.allowSitting=breed["allow_sitting"].Bool();
+                    a.breedCooldown=seconds(breed["breed_cooldown"].Number(300),6000);
+                    foods(breed["breed_items"],[&](const auto& f){ auto n=AnimalItem(f.IsString()?f.String():f["item"].String());if(!n.empty())a.breed.push_back(n); });
+                }
+                const auto& tame=group["minecraft:tameable"];
+                if(tame.IsObject()) {
+                    a.tameChance=static_cast<float>(std::clamp(tame["probability"].Number(1),0.0,1.0));
+                    foods(tame["tame_items"],[&](const auto& f){auto n=AnimalItem(f.IsString()?f.String():f["item"].String());if(!n.empty())a.tame.push_back(n);});
+                }
+                foods(group["minecraft:healable"]["items"],[&](const auto& f){auto n=AnimalItem(f["item"].String());if(!n.empty())a.heal.push_back({n,static_cast<float>(std::clamp(f["heal_amount"].Number(),0.0,1000.0))});});
+            };
+            read(entity["components"]);
+            for(const auto& [name,group]:entity["component_groups"].members) {
+                read(group);
+                if(name.find("cat_tame")!=std::string::npos||name.find("increased_max_health")!=std::string::npos)
+                    a.tameHealth=std::max(a.tameHealth,static_cast<float>(group["minecraft:health"]["max"].Number()));
+            }
+            return a;
+        }
+
         bool Contains(const std::string& haystack, const char* needle) {
             return haystack.find(needle) != std::string::npos;
         }
@@ -220,6 +271,7 @@ namespace perlite {
             return false;
 
         out.brain = ReadBrain(entity);
+        out.animal = ReadAnimal(entity);
         const Parts base = Read(entity["components"]);
         Parts adult = base, baby;
         bool haveBaby = false;
