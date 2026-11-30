@@ -38,8 +38,7 @@ namespace perlite {
             break;
         case proto::Action::StartSprint:
         case proto::Action::StopSprint:
-            sprinting = a.action == proto::Action::StartSprint && (food > 6 || gameMode == 1);
-            dataDirty = true;
+            SetSprinting(a.action == proto::Action::StartSprint);
             break;
         case proto::Action::Swimming:
         case proto::Action::StopSwimming:
@@ -58,17 +57,29 @@ namespace perlite {
             WakeUp();
             break;
         case proto::Action::StartBreak:
-            if (isVisitor || gameMode == 6)
-                break;
             if (creative)
-                server.PlayerBreak(*this, pos.x, pos.y, pos.z);
+                FinishBreaking(pos.x, pos.y, pos.z);
+            else
+                StartBreaking(pos.x, pos.y, pos.z, a.face);
             break;
+        case proto::Action::AbortBreak:
         case proto::Action::StopBreak:
+            StopBreaking();
+            break;
+        case proto::Action::CrackBreak:
+        case proto::Action::ContinueBreak:
+            if (!creative) {
+                StartBreaking(pos.x, pos.y, pos.z, a.face);
+                if (breaking.active)
+                    PunchBlock(pos.x, pos.y, pos.z, a.face);
+            }
+            break;
+        case proto::Action::PredictBreak:
+            FinishBreaking(pos.x, pos.y, pos.z);
+            break;
         case proto::Action::CreativePlayerDestroyBlock:
-            if (isVisitor || gameMode == 6)
-                break;
-            lastActive = std::chrono::steady_clock::now();
-            server.PlayerBreak(*this, pos.x, pos.y, pos.z);
+            if (creative)
+                FinishBreaking(pos.x, pos.y, pos.z);
             break;
         default:
             break;
@@ -95,8 +106,15 @@ namespace perlite {
             if (!thrown || !fromSlot || fromSlot->slot >= PlayerInventory::kMainSlots || thrown->newItem.count == 0)
                 return;
             ItemStack& slot = inventory.main[fromSlot->slot];
-            const int count = std::min<int>(thrown->newItem.count, slot.count);
-            if (slot.Empty() || slot.networkId != thrown->newItem.networkId || count <= 0) {
+            const int count = thrown->newItem.count;
+            const auto& old = fromSlot->oldItem;
+            const auto& next = fromSlot->newItem;
+            const int remaining = static_cast<int>(slot.count) - count;
+            if (slot.Empty() || slot.networkId != thrown->newItem.networkId || slot.meta != thrown->newItem.metadata ||
+                old.networkId != slot.networkId || old.count != slot.count || old.metadata != slot.meta ||
+                (old.stackId && *old.stackId != slot.stackId) || remaining < 0 ||
+                (remaining == 0 ? next.networkId != 0 || next.count != 0 :
+                    next.networkId != slot.networkId || next.metadata != slot.meta || next.count != remaining)) {
                 SendInventory();
                 return;
             }
@@ -107,6 +125,10 @@ namespace perlite {
                 slot = ItemStack{};
             lastActive = std::chrono::steady_clock::now();
             server.DropFromPlayer(*this, drop);
+            SendInventory();
+            return;
+        }
+        if (t.transaction.transactionType == proto::TransactionTransactionType::InventoryMismatch) {
             SendInventory();
             return;
         }
@@ -139,10 +161,7 @@ namespace perlite {
                         DamageHeld(1);
                     else if (n.ends_with("_axe") || n.ends_with("_pickaxe") || n.ends_with("_shovel") || n.ends_with("_hoe"))
                         DamageHeld(2);
-                    if (sprinting) {
-                        sprinting = false;
-                        dataDirty = true;
-                    }
+                    SetSprinting(false);
                 }
             } else {
                 server.MobsIn(dimension).Interact(*this, on->entityRuntimeId);
@@ -174,19 +193,26 @@ namespace perlite {
         if (t.transaction.transactionType != proto::TransactionTransactionType::ItemUse)
             return;
         const auto* use = std::get_if<proto::TransactionUseItem>(&t.transaction.transactionData);
-        if (!use)
+        if (use)
+            HandleItemUse(*use);
+    }
+
+    void Session::HandleItemUse(const proto::TransactionUseItem& itemUse) {
+        const auto* use = &itemUse;
+        if (dead || awaitingDimensionAck || isVisitor || gameMode == 6) {
+            if (use->actionType == proto::TransactionUseItemActionType::BreakBlock)
+                CorrectBlock(use->blockPosition.x, use->blockPosition.y, use->blockPosition.z);
             return;
+        }
         if (use->hotbarSlot >= 0 && use->hotbarSlot < PlayerInventory::kHotbar)
             inventory.selected = use->hotbarSlot;
         const auto& at = use->blockPosition;
-        if (isVisitor || gameMode == 6)
-            return;
         lastActive = std::chrono::steady_clock::now();
         HandScope hand(*this, use->hand == proto::TransactionUseItemHand::OffHand &&
                                   use->actionType != proto::TransactionUseItemActionType::BreakBlock);
         switch (use->actionType) {
         case proto::TransactionUseItemActionType::BreakBlock:
-            server.PlayerBreak(*this, at.x, at.y, at.z);
+            FinishBreaking(at.x, at.y, at.z);
             break;
         case proto::TransactionUseItemActionType::ClickBlock:
             if (server.HookPlayerUse(*this, at.x, at.y, at.z, use->face)) {

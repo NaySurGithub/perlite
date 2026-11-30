@@ -10,6 +10,10 @@
 #include <vector>
 
 namespace perlite::structure {
+    // Candidate start and type before biome eligibility and piece generation.
+    struct NetherComplexCandidate { int chunkX, chunkZ; bool fortress; };
+    NetherComplexCandidate NetherComplexInRegion(int64_t seed, int regionX, int regionZ);
+
     struct Box {
         int x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0; // inclusive
         bool Intersects(const Box& o) const {
@@ -33,6 +37,13 @@ namespace perlite::structure {
         int ground = 1;               // the game's ground level delta
         std::string fillDown;         // a block the piece's footprint is propped up on, down to the ground
         int fillTop = 0;              // the height that propping starts from (going down)
+        int shipwreckPalette = -1; // BDS wood pair, when this is a shipwreck
+        bool mirrorZ = false;       // Reflect template Z before its quarter turn
+    };
+
+    struct FoundationBlock {
+        int x, y, z;
+        uint16_t block;
     };
 
     // A structure as generated at its start chunk.
@@ -42,6 +53,7 @@ namespace perlite::structure {
         std::vector<Piece> pieces;
         Box box;
         int adaptation = 0; // 0 none, 1 beard (terrain raised or cut to meet the pieces), 2 bury
+        std::vector<FoundationBlock> foundation; // generated once, clipped to each destination chunk
     };
 
     // Where the generator samples the world without generating chunks.
@@ -54,6 +66,8 @@ namespace perlite::structure {
         std::function<int(int x, int z)> surface;
         // The first free block above the noise terrain's solid ground (water does not count).
         std::function<int(int x, int z)> ground;
+        // Exact generated solid height, when a piece uses terrain rather than a preliminary estimate.
+        std::function<int(int x, int z)> generatedGround;
         // The biome (index into the biome table) at a block.
         std::function<int(int x, int y, int z)> biome;
     };

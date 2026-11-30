@@ -1,6 +1,7 @@
 #include "world/level/chunk/Chunk.hpp"
 
 #include "world/level/block/Blocks.hpp"
+#include "world/level/levelgen/vanilla/VanillaSurface.hpp"
 #include "protocol/NbtWriter.hpp"
 #include "world/level/block/PistonArm.hpp"
 #include <mutex>
@@ -206,6 +207,53 @@ namespace perlite {
         std::copy(cells, cells + kCells, layer->begin());
     }
 
+    uint8_t ChunkColumn::QuartBiome(int qx, int qy, int qz) const {
+        if (blockBiomes[static_cast<size_t>(qy / 4)].present)
+            return vanilla::TableBiome(QuartNet(qx, qy, qz));
+        return hasQuartBiomes ? quartBiomes[static_cast<size_t>(QuartIndex(qx, qy, qz))]
+                              : genBiomes[static_cast<size_t>((qx * 4 + 1) * 16 + qz * 4 + 1)];
+    }
+
+    uint8_t ChunkColumn::BlockNetBiome(int x, int y, int z) const {
+        x = std::clamp(x, 0, 15); z = std::clamp(z, 0, 15);
+        const int ry = std::clamp(y - kMinY, 0, kHeight - 1);
+        const auto& b = blockBiomes[static_cast<size_t>(ry >> 4)];
+        if (b.present)
+            return b.cells ? (*b.cells)[static_cast<size_t>(CellIndex(x, ry, z))] : b.uniform;
+        if (hasQuartBiomes)
+            return quartNet[static_cast<size_t>(QuartIndex(x >> 2, ry >> 2, z >> 2))];
+        return NetBiome(x, z);
+    }
+
+    std::vector<uint8_t> ChunkColumn::DecorationBiomes() const {
+        std::array<bool,256> seen{};
+        std::vector<uint8_t> result;
+        auto add=[&](uint8_t id){if(!seen[id]){seen[id]=true;result.push_back(id);}};
+        // Traverse from the sky down to include distinct cave biomes after
+        // surface biomes. Uniform sections need no per-cell scan.
+        for(int section=kSections-1;section>=0;--section) {
+            const auto& b=blockBiomes[static_cast<size_t>(section)];
+            if(b.present&&!b.cells) {add(b.uniform);continue;}
+            for(int y=15;y>=0;--y)for(int x=0;x<16;++x)for(int z=0;z<16;++z)
+                add(BlockNetBiome(x,kMinY+section*16+y,z));
+        }
+        return result;
+    }
+
+    void ChunkColumn::FillBlockBiomes(int section, uint8_t networkId) {
+        auto& b = blockBiomes[static_cast<size_t>(section)];
+        b.present = true; b.uniform = networkId; b.cells.reset();
+        hasBlockBiomes = true;
+    }
+
+    void ChunkColumn::SetBlockBiomes(int section, const uint8_t* ids) {
+        FillBlockBiomes(section, ids[0]);
+        if (std::all_of(ids, ids + kCells, [&](uint8_t id) { return id == ids[0]; })) return;
+        auto& b = blockBiomes[static_cast<size_t>(section)];
+        b.cells = std::make_unique<std::array<uint8_t, kCells>>();
+        std::copy_n(ids, kCells, b.cells->begin());
+    }
+
     ChunkColumn ChunkColumn::Clone() const {
         ChunkColumn c;
         for (size_t i = 0; i < sections.size(); i++) {
@@ -221,6 +269,13 @@ namespace perlite {
         c.quartBiomes = quartBiomes;
         c.quartNet = quartNet;
         c.hasQuartBiomes = hasQuartBiomes;
+        c.hasBlockBiomes = hasBlockBiomes;
+        for (size_t i = 0; i < blockBiomes.size(); ++i) {
+            c.blockBiomes[i].present = blockBiomes[i].present;
+            c.blockBiomes[i].uniform = blockBiomes[i].uniform;
+            if (blockBiomes[i].cells)
+                c.blockBiomes[i].cells = std::make_unique<std::array<uint8_t, kCells>>(*blockBiomes[i].cells);
+        }
         c.version = version;
         c.generated = generated;
         return c;
@@ -264,20 +319,33 @@ namespace perlite {
             if (liquid)
                 WriteBlocks(out, *liquid, blocks);
         }
-        if (!hasQuartBiomes) {
-            for (int x = 0; x < 16; x++)
-                for (int z = 0; z < 16; z++)
-                    for (int y = 0; y < 16; y++)
-                        values[static_cast<size_t>(CellIndex(x, y, z))] = netBiomes[static_cast<size_t>(x * 16 + z)];
-            for (int sec = 0; sec < count; sec++)
-                WriteStorage(out, values);
+        if (!hasQuartBiomes && !hasBlockBiomes) {
+            for (int x = 0; x < 16; ++x)
+                for (int z = 0; z < 16; ++z)
+                    for (int y = 0; y < 16; ++y)
+                        values[CellIndex(x, y, z)] = NetBiome(x, z);
+            const size_t begin = out.size();
+            WriteStorage(out, values);
+            // Store a separate copy before extending the output vector.
+            const std::vector<uint8_t> encoded(out.begin() + begin, out.end());
+            for (int sec = 1; sec < count; ++sec)
+                out.insert(out.end(), encoded.begin(), encoded.end());
         } else {
-            for (int sec = first; sec < first + count; sec++) {
-                for (int x = 0; x < 16; x++)
-                    for (int z = 0; z < 16; z++)
-                        for (int y = 0; y < 16; y++)
-                            values[static_cast<size_t>(CellIndex(x, y, z))] =
-                                quartNet[static_cast<size_t>(QuartIndex(x >> 2, sec * 4 + (y >> 2), z >> 2))];
+            for (int sec = first; sec < first + count; ++sec) {
+                const auto& biome = blockBiomes[static_cast<size_t>(sec)];
+                if (biome.present && !biome.cells) {
+                    out.push_back(1);
+                    PutZigzag(out, biome.uniform);
+                    continue;
+                }
+                if (biome.present) {
+                    std::copy(biome.cells->begin(), biome.cells->end(), values.begin());
+                } else {
+                    for (int x = 0; x < 16; ++x)
+                        for (int z = 0; z < 16; ++z)
+                            for (int y = 0; y < 16; ++y)
+                                values[CellIndex(x, y, z)] = BlockNetBiome(x, kMinY + sec * 16 + y, z);
+                }
                 WriteStorage(out, values);
             }
         }

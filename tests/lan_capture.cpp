@@ -386,7 +386,7 @@ int main(int argc, char** argv) {
             } else if (id == proto::TakeItemEntityPacket::kId) {
                 proto::TakeItemEntityPacket p;
                 if (!Read(rs, p)) continue;
-                std::fprintf(sum, "take %s\n", types[p.target].c_str());
+                std::fprintf(sum, "take %s\n", types[p.itemRuntimeId].c_str());
             } else if (id == proto::MobArmorEquipmentPacket::kId) {
                 std::fprintf(sum, "armor\n");
             } else if (id == proto::AnimatePacket::kId) {

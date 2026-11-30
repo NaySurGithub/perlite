@@ -1,7 +1,12 @@
-// The nether's features, after the Java Edition ones the terrain is ported from: each chunk's
-// features are seeded from the world seed and the chunk, and the chunks around are replayed so that a
-// feature crossing a chunk border is the same on both sides.
+// Legacy Bedrock Nether density, bedrock layers and built-in decoration.
+// Neighbouring feature origins are replayed for cross-chunk placement.
 #include "world/level/levelgen/vanilla/NetherGen.hpp"
+#include "world/level/levelgen/bedrock/OverworldNoise.hpp"
+#include "world/level/levelgen/bedrock/Surface.hpp"
+
+#include <algorithm>
+#include <numbers>
+#include <unordered_map>
 
 #include "world/level/block/BlockCatalog.hpp"
 #include "world/level/block/Blocks.hpp"
@@ -15,6 +20,287 @@
 #include <vector>
 
 namespace perlite::vanilla {
+    LegacyDimensionOctave::LegacyDimensionOctave(bedrock::MersenneTwister& random, bool reverseOrigin) {
+        for (int i = 0; i < 3; ++i) origin[reverseOrigin ? 2-i : i] = random.NextFloat() * 256.0f;
+        for (int i = 0; i < 256; ++i) perm[i] = i;
+        for (int i = 0; i < 256; ++i) std::swap(perm[i], perm[i + random.NextInt(256 - i)]);
+        for (int i = 0; i < 256; ++i) perm[i + 256] = perm[i];
+    }
+
+    void LegacyDimensionOctave::Add(std::span<float> out, int width, int height, int cx, int cz,
+                                    float horizontal, float vertical, float frequency) const {
+        const float xs = horizontal * frequency, ys = vertical * frequency;
+        // Retain the old improved-noise column cache: the four X/Z gradients are
+        // recomputed when entering a new permutation cell in Y, and otherwise reused.
+        size_t index = 0;
+        for (int x = 0; x < width; ++x) for (int z = 0; z < width; ++z) {
+            const float px = static_cast<float>(static_cast<int64_t>(cx) * (width - 1) + x) * xs + origin[0];
+            const float pz = static_cast<float>(static_cast<int64_t>(cz) * (width - 1) + z) * xs + origin[2];
+            // Reduce the integer part in floating point to avoid an overflowing int conversion
+            // in distant chunks. The permutation itself is periodic with period 256.
+            const float fx0 = std::floor(px), fz0 = std::floor(pz);
+            const int ix = static_cast<int>(std::fmod(fx0, 256.0f)) & 255;
+            const int iz = static_cast<int>(std::fmod(fz0, 256.0f)) & 255;
+            const float fx = px - fx0, fz = pz - fz0;
+            const float u = bedrock::Fade(fx), w = bedrock::Fade(fz);
+            int previous = -1;
+            std::array<float, 4> cached{};
+            for (int y = 0; y < height; ++y) {
+                const float py = static_cast<float>(y) * ys + origin[1];
+                const float floorY = std::floor(py), fy = py - floorY;
+                const int iy = static_cast<int>(floorY) & 255;
+                // The legacy dimension sampler uses the full fractional Y
+                // coordinate when evaluating the cached gradients. Reducing it
+                // modulo the octave step distorts low-frequency terrain.
+                const float gy = fy;
+                if (y == 0 || iy != previous) {
+                    const int a = perm[ix] + iy, b = perm[ix + 1] + iy;
+                    auto gradient = [&](int xo, int yo, int zo) {
+                        const int h = perm[perm[(xo ? b : a) + yo] + iz + zo];
+                        return bedrock::Gradient(h, fx - xo, gy - yo, fz - zo);
+                    };
+                    for (int zo = 0; zo < 2; ++zo) for (int yo = 0; yo < 2; ++yo)
+                        cached[zo * 2 + yo] = bedrock::Lerp(u, gradient(0, yo, zo), gradient(1, yo, zo));
+                    previous = iy;
+                }
+                const float v = bedrock::Fade(fy);
+                out[index++] += bedrock::Lerp(w, bedrock::Lerp(v, cached[0], cached[1]),
+                                               bedrock::Lerp(v, cached[2], cached[3])) / frequency;
+            }
+        }
+    }
+
+    LegacyNetherDensity::LegacyNetherDensity(int64_t worldSeed) : seed(worldSeed) {
+        bedrock::MersenneTwister random(static_cast<uint32_t>(seed));
+        for (int i = 0; i < 16; ++i) minimum.emplace_back(random);
+        for (int i = 0; i < 16; ++i) maximum.emplace_back(random);
+        for (int i = 0; i < 8; ++i) blend.emplace_back(random);
+    }
+
+    LegacyNetherDensity::Grid LegacyNetherDensity::Corners(int cx, int cz) const {
+        Grid low{}, high{}, main{};
+        constexpr float horizontal = 684.412f, vertical = 2053.236f;
+        float frequency = 1.0f;
+        for (int i = 0; i < 16; ++i, frequency *= 0.5f) {
+            minimum[i].Add(low, kGridWidth, kGridHeight, cx, cz, horizontal, vertical, frequency);
+            maximum[i].Add(high, kGridWidth, kGridHeight, cx, cz, horizontal, vertical, frequency);
+            if (i < 8) blend[i].Add(main, kGridWidth, kGridHeight, cx, cz, horizontal / 80.0f, vertical / 60.0f, frequency);
+        }
+        for (int x = 0; x < kGridWidth; ++x) for (int z = 0; z < kGridWidth; ++z) for (int y = 0; y < kGridHeight; ++y) {
+            const size_t i = static_cast<size_t>((x * kGridWidth + z) * kGridHeight + y);
+            const float mix = std::clamp((main[i] / 10.0f + 1.0f) * 0.5f, 0.0f, 1.0f);
+            float d = bedrock::Lerp(mix, low[i] / 512.0f, high[i] / 512.0f);
+            // The old Nether shapes the floor/roof with the six-period cosine profile.
+            float adjust = std::cos(static_cast<float>(y) * std::numbers::pi_v<float> * 6.0f / 17.0f) * 2.0f;
+            const float edge = static_cast<float>(std::min(y, 16 - y));
+            if (edge < 4.0f) {
+                const float e = 4.0f - edge;
+                adjust -= e * e * e * 10.0f;
+            }
+            d -= adjust;
+            if (y > 13) d = bedrock::Lerp(static_cast<float>(y - 13) / 3.0f, d, -10.0f);
+            low[i] = d;
+        }
+        return low;
+    }
+
+    void LegacyNetherDensity::Fill(int cx, int cz, std::span<float> out) const {
+        if (out.size() < 16 * 16 * 128) return;
+        const Grid grid = Corners(cx, cz);
+        const auto at = [&](int x, int z, int y) { return grid[(x * kGridWidth + z) * kGridHeight + y]; };
+        for (int x = 0; x < 16; ++x) for (int z = 0; z < 16; ++z) for (int y = 0; y < 128; ++y) {
+            const int a = x / 4, b = z / 4, c = y / 8;
+            const float dx = static_cast<float>(x % 4) / 4.0f, dz = static_cast<float>(z % 4) / 4.0f,
+                        dy = static_cast<float>(y % 8) / 8.0f;
+            const auto plane = [&](int t) {
+                return bedrock::Lerp(dz, bedrock::Lerp(dx, at(a, b, t), at(a + 1, b, t)),
+                                    bedrock::Lerp(dx, at(a, b + 1, t), at(a + 1, b + 1, t)));
+            };
+            out[(x * 16 + z) * 128 + y] = bedrock::Lerp(dy, plane(c), plane(c + 1));
+        }
+    }
+
+    float LegacyNetherDensity::At(int x, int y, int z) const {
+        if (y < 0 || y >= 128) return -1.0f;
+        struct Cache {
+            bool valid = false;
+            int64_t seed = 0;
+            int cx = 0, cz = 0;
+            std::array<float, 16 * 16 * 128> values{};
+        };
+        thread_local Cache cache;
+        const int cx = x >> 4, cz = z >> 4;
+        if (!cache.valid || cache.seed != seed || cache.cx != cx || cache.cz != cz) {
+            Fill(cx, cz, cache.values);
+            cache.valid = true;
+            cache.seed = seed;
+            cache.cx = cx;
+            cache.cz = cz;
+        }
+        return cache.values[((x & 15) * 16 + (z & 15)) * 128 + y];
+    }
+
+    LegacyEndDensity::LegacyEndDensity(int64_t worldSeed) : seed(worldSeed) {
+        bedrock::MersenneTwister random(static_cast<uint32_t>(seed));
+        for (int i = 0; i < 16; ++i) minimum.emplace_back(random);
+        for (int i = 0; i < 16; ++i) maximum.emplace_back(random);
+        for (int i = 0; i < 8; ++i) blend.emplace_back(random);
+        islands = std::make_shared<bedrock::SurfaceSimplex>(random, false);
+    }
+
+    float LegacyEndDensity::IslandHeight(int cellX, int cellZ) const {
+        const int cx = cellX >> 1, cz = cellZ >> 1;
+        const int sx = cellX - cx*2, sz = cellZ - cz*2;
+        const float x = static_cast<float>(cellX), z = static_cast<float>(cellZ);
+        float result = std::clamp(100.0f - std::sqrt(x*x + z*z)*8.0f, -100.0f, 80.0f);
+        for (int dx = -12; dx <= 12; ++dx) for (int dz = -12; dz <= 12; ++dz) {
+            const int64_t tx = static_cast<int64_t>(cx) + dx, tz = static_cast<int64_t>(cz) + dz;
+            if (tx*tx + tz*tz <= 4096 || islands->Sample2d(static_cast<float>(tx), static_cast<float>(tz)) >= -0.9f)
+                continue;
+            const float size = static_cast<float>((std::abs(tx)*3439 + std::abs(tz)*147) % 13 + 9);
+            const float px = static_cast<float>(sx - dx*2), pz = static_cast<float>(sz - dz*2);
+            result = std::max(result, std::clamp(100.0f-std::sqrt(px*px+pz*pz)*size, -100.0f, 80.0f));
+        }
+        return result;
+    }
+
+    LegacyEndDensity::Grid LegacyEndDensity::Corners(int cx, int cz) const {
+        Grid low{}, high{}, main{};
+        // The legacy End grid uses 8 x 4 x 8 cells. Scale and octave
+        // initialization follow the BDS 1.26.66.1 End generator.
+        constexpr float horizontal = 1368.824f, vertical = 684.412f;
+        float frequency = 1.0f;
+        for (int i = 0; i < 16; ++i, frequency *= 0.5f) {
+            minimum[i].Add(low, kGridWidth, kGridHeight, cx, cz, horizontal, vertical, frequency);
+            maximum[i].Add(high, kGridWidth, kGridHeight, cx, cz, horizontal, vertical, frequency);
+            if (i < 8) blend[i].Add(main, kGridWidth, kGridHeight, cx, cz, horizontal/80.0f, vertical/160.0f, frequency);
+        }
+        for (int x = 0; x < kGridWidth; ++x) for (int z = 0; z < kGridWidth; ++z) {
+            const float island = IslandHeight(cx*2 + x, cz*2 + z);
+            for (int y = 0; y < kGridHeight; ++y) {
+                const size_t i = static_cast<size_t>((x*kGridWidth+z)*kGridHeight+y);
+                const float mix = std::clamp((main[i]/10.0f+1.0f)*0.5f,0.0f,1.0f);
+                float d = bedrock::Lerp(mix, low[i]/512.0f, high[i]/512.0f) + island - 8.0f;
+                if (y > 14) d = bedrock::Lerp(std::clamp((y-14)/64.0f,0.0f,1.0f),d,-3000.0f);
+                if (y < 8) d = bedrock::Lerp(std::clamp((8-y)/7.0f,0.0f,1.0f),d,-30.0f);
+                low[i] = d;
+            }
+        }
+        return low;
+    }
+
+    void LegacyEndDensity::Fill(int cx, int cz, std::span<float> out) const {
+        if (out.size() < 16*16*128) return;
+        const Grid grid = Corners(cx, cz);
+        const auto at = [&](int x, int z, int y) { return grid[(x*kGridWidth+z)*kGridHeight+y]; };
+        for (int x = 0; x < 16; ++x) for (int z = 0; z < 16; ++z) for (int y = 0; y < 128; ++y) {
+            const int a=x/8,b=z/8,c=y/4;
+            const float dx=(x%8)/8.0f,dz=(z%8)/8.0f,dy=(y%4)/4.0f;
+            const auto plane = [&](int t) { return bedrock::Lerp(dz,bedrock::Lerp(dx,at(a,b,t),at(a+1,b,t)),
+                                                                 bedrock::Lerp(dx,at(a,b+1,t),at(a+1,b+1,t))); };
+            out[(x*16+z)*128+y] = bedrock::Lerp(dy,plane(c),plane(c+1));
+        }
+    }
+
+    float LegacyEndDensity::At(int x, int y, int z) const {
+        if (y < 0 || y >= 128) return -1.0f;
+        struct Cache {
+            bool valid = false;
+            int64_t seed = 0;
+            int cx = 0, cz = 0;
+            std::array<float, 16*16*128> values{};
+        };
+        thread_local Cache cache;
+        const int cx=x>>4, cz=z>>4;
+        if (!cache.valid || cache.seed!=seed || cache.cx!=cx || cache.cz!=cz) {
+            Fill(cx,cz,cache.values);
+            cache.valid=true;cache.seed=seed;cache.cx=cx;cache.cz=cz;
+        }
+        return cache.values[((x&15)*16+(z&15))*128+y];
+    }
+
+    LegacyNetherClimate::LegacyNetherClimate(int64_t seed) {
+        for (size_t i = 0; i < fields.size(); ++i) {
+            bedrock::MersenneTwister random(static_cast<uint32_t>(seed) + static_cast<uint32_t>(i));
+            for (int octave = 0; octave < 4; ++octave) fields[i].emplace_back(random);
+        }
+    }
+
+    std::array<float, 2> LegacyNetherClimate::At(int x, int z) const {
+        auto sample = [](const LegacyDimensionOctave& octave, float x, float z) {
+            x += octave.origin[0]; z += octave.origin[2];
+            const float y = octave.origin[1];
+            const float fx = std::floor(x), fy = std::floor(y), fz = std::floor(z);
+            const int xi = static_cast<int>(std::fmod(fx,256.0f)) & 255;
+            const int yi = static_cast<int>(fy) & 255;
+            const int zi = static_cast<int>(std::fmod(fz,256.0f)) & 255;
+            x -= fx; z -= fz;
+            const float ty = y-fy;
+            const auto& p = octave.perm;
+            const int a = p[xi]+yi,b=p[xi+1]+yi;
+            auto g = [&](int xo,int yo,int zo) {
+                return bedrock::Gradient(p[p[(xo?b:a)+yo]+zi+zo],x-xo,ty-yo,z-zo);
+            };
+            const float u=bedrock::Fade(x),v=bedrock::Fade(ty),w=bedrock::Fade(z);
+            auto plane = [&](int zo) {return bedrock::Lerp(v,bedrock::Lerp(u,g(0,0,zo),g(1,0,zo)),
+                                                          bedrock::Lerp(u,g(0,1,zo),g(1,1,zo)));};
+            return bedrock::Lerp(w,plane(0),plane(1));
+        };
+        std::array<float,2> result{};
+        for (size_t i=0;i<fields.size();++i) {
+            for (size_t j=0;j<fields[i].size();++j) {
+                const bool low=(j&1)!=0;
+                const float frequency=(low?1.0f:2.0f)*(j>=2?1.0181268f:1.0f)/512.0f;
+                result[i]+=sample(fields[i][j],x*frequency,z*frequency)*(low?2.0f/3.0f:1.0f/3.0f);
+            }
+            result[i]*=1.1111111f;
+        }
+        return result;
+    }
+
+    NetherBedrockLayers NetherBedrock(int chunkX, int chunkZ) {
+        NetherBedrockLayers layers;
+        // Unlike the Overworld surface pass, the Nether uses the full large
+        // coordinate constants. Truncate only after the unsigned multiply/add.
+        const uint32_t chunkSeed = static_cast<uint32_t>(static_cast<uint64_t>(static_cast<int64_t>(chunkX)) * 341873128712ull +
+                                                         static_cast<uint64_t>(static_cast<int64_t>(chunkZ)) * 132897987541ull);
+        bedrock::MersenneTwister random(chunkSeed);
+        for (auto& v : layers.floor) v = static_cast<uint8_t>(2 + random.NextInt(4));
+        for (auto& v : layers.roof) v = static_cast<uint8_t>(1 + random.NextInt(5));
+        return layers;
+    }
+
+    void ApplyNetherForestSurface(std::span<const uint16_t, 128> substrate,
+                                  std::span<uint16_t, 128> out, uint16_t foundation,
+                                  uint16_t lava, uint16_t top, uint8_t roofThickness) {
+        for (int y = 0; y < 128; ++y) {
+            const bool roof = y == 127 - static_cast<int>(roofThickness);
+            const bool floor = y + 1 < 128 && (substrate[y + 1] == BlockRegistry::kAir || substrate[y + 1] == lava);
+            out[y] = substrate[y] == foundation && (roof || floor) ? top : substrate[y];
+        }
+    }
+
+    void ApplyNetherBasaltSurface(std::span<const uint16_t, 128> substrate,
+                                  std::span<uint16_t, 128> out, uint16_t foundation,
+                                  uint16_t basalt, uint16_t blackstone) {
+        // Capped surfaces reach at most three blocks into solid terrain. The
+        // vertical build limits are not treated as openings.
+        std::array<int, 128> above{};
+        int depth = 0;
+        for (int y = 127; y >= 0; --y) {
+            depth = substrate[y] == foundation ? depth + 1 : 0;
+            above[y] = depth;
+        }
+        depth = 0;
+        for (int y = 0; y < 128; ++y) {
+            depth = substrate[y] == foundation ? depth + 1 : 0;
+            const bool floor = above[y] > 0 && above[y] <= 3 && y + above[y] < 128;
+            const bool ceiling = depth > 0 && depth <= 3 && y - depth >= 0;
+            if (ceiling || (floor && out[y] != blackstone)) out[y] = basalt;
+            else if (!floor) out[y] = substrate[y];
+        }
+    }
+
     namespace {
         uint16_t B(const char* name) { return BlockCatalog::Instance().DefaultBlock(name); }
 
@@ -109,56 +395,51 @@ namespace perlite::vanilla {
             }
         };
 
-        // Java's OreFeature: a vein of spheres strung along a line of `size` steps.
-        void Ore(View& v, WorldRandom& r, int ox, int oy, int oz, int size, const std::vector<uint16_t>& replace,
-                 uint16_t ore, float discardOnAir) {
-            const float dir = r.NextFloat() * 3.14159265358979323846f;
-            const float spread = static_cast<float>(size) / 8.0f;
-            const double x0 = ox + std::sin(static_cast<double>(dir)) * spread, x1 = ox - std::sin(static_cast<double>(dir)) * spread;
-            const double z0 = oz + std::cos(static_cast<double>(dir)) * spread, z1 = oz - std::cos(static_cast<double>(dir)) * spread;
-            const double y0 = oy + r.NextInt(3) - 2, y1 = oy + r.NextInt(3) - 2;
-            for (int i = 0; i < size; i++) {
-                const float step = static_cast<float>(i) / static_cast<float>(size);
-                const double xx = x0 + step * (x1 - x0), yy = y0 + step * (y1 - y0), zz = z0 + step * (z1 - z0);
-                const double ss = r.NextDouble() * size / 16.0;
-                const double rad = ((std::sin(3.14159265358979323846 * step) + 1.0) * ss + 1.0) / 2.0;
-                for (int x = static_cast<int>(std::floor(xx - rad)); x <= static_cast<int>(std::floor(xx + rad)); x++)
-                    for (int y = static_cast<int>(std::floor(yy - rad)); y <= static_cast<int>(std::floor(yy + rad)); y++)
-                        for (int z = static_cast<int>(std::floor(zz - rad)); z <= static_cast<int>(std::floor(zz + rad)); z++) {
-                            const double dx = (x + 0.5 - xx) / rad, dy = (y + 0.5 - yy) / rad, dz = (z + 0.5 - zz) / rad;
-                            if (dx * dx + dy * dy + dz * dz >= 1.0)
-                                continue;
-                            const uint16_t here = v.Get(x, y, z);
-                            bool ok = false;
-                            for (uint16_t t : replace)
-                                ok |= here == t;
-                            if (!ok)
-                                continue;
-                            if (discardOnAir > 0.0f && r.NextFloat() < discardOnAir &&
-                                (v.Air(x + 1, y, z) || v.Air(x - 1, y, z) || v.Air(x, y + 1, z) || v.Air(x, y - 1, z) ||
-                                 v.Air(x, y, z + 1) || v.Air(x, y, z - 1)))
-                                continue;
-                            v.Set(x, y, z, ore);
-                        }
-            }
-        }
-
-        // GlowstoneFeature: hangs from netherrack ceilings, grown by 1500 tries that touch exactly one
-        // glowstone neighbour.
-        void Glowstone(View& v, WorldRandom& r, int x, int y, int z) {
-            if (!v.Air(x, y, z) || v.Get(x, y + 1, z) != I().netherrack)
-                return;
-            v.Set(x, y, z, I().glowstone);
-            for (int i = 0; i < 1500; i++) {
-                const int px = x + r.NextInt(8) - r.NextInt(8), py = y - r.NextInt(12), pz = z + r.NextInt(8) - r.NextInt(8);
-                if (!v.Air(px, py, pz))
-                    continue;
-                int touching = 0;
-                static constexpr int kN[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-                for (const auto& d : kN)
-                    touching += v.Get(px + d[0], py + d[1], pz + d[2]) == I().glowstone;
-                if (touching == 1)
-                    v.Set(px, py, pz, I().glowstone);
+        // The supplied BDS pack declares this rule explicitly: twelve size-12
+        // veins, z/y/x uniform scatter, restricted to the soul sand valley.
+        // Use the same native rule seed and vein geometry as the Overworld
+        // decorator instead of the Java-like shared ore stream.
+        void NativeSoulSand(View& v, int64_t seed, int soulValley) {
+            const uint32_t levelSeed = static_cast<uint32_t>(bedrock::LevelSeed32(seed));
+            const auto multipliers = bedrock::LargeFeatureMultipliers(levelSeed);
+            constexpr int count = 12;
+            constexpr float pi = 3.1415927410125732f, angleScale = 10430.3779296875f;
+            static const auto sine = [] {
+                std::array<float,65536> values{};
+                for (size_t i=0;i<values.size();++i)
+                    values[i]=static_cast<float>(std::sin(i*(6.28318530717958647692/65536.0)));
+                return values;
+            }();
+            for (int oz=-2;oz<=1;++oz) for (int ox=-2;ox<=1;++ox) {
+                const int cx=v.chunkX+ox,cz=v.chunkZ+oz;
+                const uint32_t ruleSeed=bedrock::FeatureRuleSeed(bedrock::DecorationSeed(levelSeed,multipliers,cx,cz),
+                    bedrock::FeatureRuleHash("minecraft:nether_soul_sand_underground_feature_rules"));
+                bedrock::MersenneTwister scatter(ruleSeed), shape(ruleSeed);
+                for (int n=0;n<count;++n) {
+                    const int z=cz*16+scatter.NextInt(16);
+                    const int y=scatter.NextInt(32);
+                    const int x=cx*16+scatter.NextInt(16);
+                    if (v.BiomeAt(x,y,z)!=soulValley) continue;
+                    const float angle=shape.NextFloat()*pi*angleScale, spread=count*0.125f;
+                    const float dx=sine[static_cast<uint16_t>(static_cast<int>(angle))]*spread;
+                    const float dz=sine[static_cast<uint16_t>(static_cast<int>(angle+16384.0f))]*spread;
+                    const float x0=(dx+8.0f)+x, x1=(8.0f-dx)+x, z0=(dz+8.0f)+z, z1=(8.0f-dz)+z;
+                    const float y0=(shape.NextInt(3)-2)+y, y1=(shape.NextInt(3)-2)+y;
+                    for(int i=0;i<count;++i) {
+                        const float step=1.0f/count;
+                        const float sx=x0+((x1-x0)*i)*step, sy=y0+((y1-y0)*i)*step, sz=z0+((z1-z0)*i)*step;
+                        const float angle2=(i*(step*pi))*angleScale;
+                        const float rad=((sine[static_cast<uint16_t>(static_cast<int>(angle2))]+1.0f)*
+                                         (shape.NextFloat()*count*0.0625f)+1.0f)*0.5f;
+                        const float rr=rad*rad;
+                        for(int bx=std::max(v.chunkX*16,static_cast<int>(std::floor(sx-rad)));bx<=std::min(v.chunkX*16+15,static_cast<int>(std::floor(sx+rad)));++bx)
+                            for(int by=std::max(1,static_cast<int>(std::floor(sy-rad)));by<=std::min(126,static_cast<int>(std::floor(sy+rad)));++by)
+                                for(int bz=std::max(v.chunkZ*16,static_cast<int>(std::floor(sz-rad)));bz<=std::min(v.chunkZ*16+15,static_cast<int>(std::floor(sz+rad)));++bz) {
+                                    const float a=bx+0.5f-sx,b=by+0.5f-sy,c=bz+0.5f-sz;
+                                    if(a*a+b*b+c*c<rr&&v.Get(bx,by,bz)==I().netherrack) v.Set(bx,by,bz,I().soulSand);
+                                }
+                    }
+                }
             }
         }
 
@@ -172,7 +453,7 @@ namespace perlite::vanilla {
         }
 
         // SpringFeature (lava): a source in rock with exactly one open side (open) or none (closed).
-        void Spring(View& v, int x, int y, int z, bool closed) {
+        template<class V> void Spring(V& v, int x, int y, int z, bool closed) {
             if (v.Get(x, y + 1, z) != I().netherrack || v.Get(x, y, z) != I().netherrack && !v.Air(x, y, z))
                 return;
             int rock = 0, air = 0;
@@ -186,17 +467,153 @@ namespace perlite::vanilla {
                 v.Set(x, y, z, I().lava);
         }
 
+        // Replay each source chunk against a private overlay. Shape draws and
+        // placement eligibility must not depend on which destination is being
+        // generated or which neighbouring chunks are already loaded.
+        struct NativeNetherView {
+            View& v;
+            std::unordered_map<uint32_t,uint16_t> changes;
+            bool Inside(int x,int y,int z) const {
+                return y>0&&y<127&&std::abs((x>>4)-v.chunkX)<=kDecorationReach&&std::abs((z>>4)-v.chunkZ)<=kDecorationReach;
+            }
+            uint32_t Key(int x,int y,int z) const {
+                constexpr int reach=kDecorationReach*16, width=kDecorationSide*16;
+                return (static_cast<uint32_t>(x-v.chunkX*16+reach)*width+static_cast<uint32_t>(z-v.chunkZ*16+reach))*128+static_cast<uint32_t>(y);
+            }
+            uint16_t Get(int x,int y,int z) const {
+                if(y<0||y>=128)return I().bedrock;
+                const int dx=(x>>4)-v.chunkX,dz=(z>>4)-v.chunkZ;
+                if(std::abs(dx)>kDecorationReach||std::abs(dz)>kDecorationReach)return I().netherrack;
+                if(auto i=changes.find(Key(x,y,z));i!=changes.end())return i->second;
+                const auto* c=v.region[DecorationSlot(dx,dz)];
+                return c?c->Get(x&15,y,z&15):v.Get(x,y,z);
+            }
+            bool Air(int x,int y,int z) const {return Get(x,y,z)==BlockRegistry::kAir;}
+            void Set(int x,int y,int z,uint16_t block) {
+                if(!Inside(x,y,z))return;
+                const auto old=Get(x,y,z);
+                if(old==block)return;
+                changes[Key(x,y,z)]=block;
+                // Do not overwrite already placed structures or other origins'
+                // ore veins with a replay based on the undecorated substrate.
+                if((x>>4)==v.chunkX&&(z>>4)==v.chunkZ&&v.out.Get(x&15,y,z&15)==old)
+                    v.Set(x,y,z,block);
+            }
+        };
+
+        void NativeNetherOre(NativeNetherView& v,bedrock::MersenneTwister& r,int x,int y,int z,int count,uint16_t block) {
+            constexpr float pi=3.1415927410125732f,angleScale=10430.3779296875f;
+            static const auto sine=[] {
+                std::array<float,65536> t{};
+                for(size_t i=0;i<t.size();++i)t[i]=static_cast<float>(std::sin(i*(6.28318530717958647692/65536.0)));
+                return t;
+            }();
+            const float angle=r.NextFloat()*pi*angleScale,spread=count*0.125f;
+            const float dx=sine[static_cast<uint16_t>(static_cast<int>(angle))]*spread;
+            const float dz=sine[static_cast<uint16_t>(static_cast<int>(angle+16384.0f))]*spread;
+            const float x0=(dx+8.0f)+x,x1=(8.0f-dx)+x,z0=(dz+8.0f)+z,z1=(8.0f-dz)+z;
+            const float y0=(r.NextInt(3)-2)+y,y1=(r.NextInt(3)-2)+y;
+            const float step=1.0f/count;
+            for(int i=0;i<count;++i) {
+                const float sx=x0+((x1-x0)*i)*step,sy=y0+((y1-y0)*i)*step,sz=z0+((z1-z0)*i)*step;
+                const float a=(i*(step*pi))*angleScale;
+                const float rad=((sine[static_cast<uint16_t>(static_cast<int>(a))]+1.0f)*(r.NextFloat()*count*0.0625f)+1.0f)*0.5f;
+                const float rr=rad*rad;
+                for(int bx=static_cast<int>(std::floor(sx-rad));bx<=sx+rad;++bx)
+                    for(int by=static_cast<int>(std::floor(sy-rad));by<=sy+rad;++by)
+                        for(int bz=static_cast<int>(std::floor(sz-rad));bz<=sz+rad;++bz) {
+                            const float a=bx+0.5f-sx,b=by+0.5f-sy,c=bz+0.5f-sz;
+                            if(a*a+b*b+c*c<rr&&v.Get(bx,by,bz)==I().netherrack)v.Set(bx,by,bz,block);
+                        }
+            }
+        }
+
+        void NativeNetherFeatures(View& v,int64_t seed) {
+            const auto& id=I();
+            using F=NetherLegacyFeature;
+            static constexpr int neighbours[6][3]={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+            // All built-in scatter/shape footprints lie within the source
+            // chunk and its positive-X/Z neighbours (offset 8 with reach <8).
+            for(int oz=-1;oz<=0;++oz)for(int ox=-1;ox<=0;++ox) {
+                NativeNetherView local{v,{}};
+                NetherLegacyFeatureSchedule(seed,v.chunkX+ox,v.chunkZ+oz,[&](F kind,int x,int y,int z,int size,bedrock::MersenneTwister& r) {
+                    auto difference=[&](int bound){const int a=r.NextInt(bound);return a-r.NextInt(bound);};
+                    if(kind==F::OpenSpring||kind==F::ClosedSpring) {
+                        Spring(local,x,y,z,kind==F::ClosedSpring);return;
+                    }
+                    if(kind==F::Glowstone) {
+                        const auto above=local.Get(x,y+1,z);
+                        if(!local.Air(x,y,z)||(above!=id.netherrack&&above!=id.basalt&&above!=id.blackstone))return;
+                        local.Set(x,y,z,id.glowstone);
+                        for(int i=0;i<1500;++i) {
+                            const int pz=z+difference(8),py=y-r.NextInt(12),px=x+difference(8);
+                            if(!local.Air(px,py,pz))continue;
+                            int count=0;
+                            for(const auto& d:neighbours)count+=local.Get(px+d[0],py+d[1],pz+d[2])==id.glowstone;
+                            if(count==1)local.Set(px,py,pz,id.glowstone);
+                        }
+                        return;
+                    }
+                    if(kind==F::Fire||kind==F::BrownMushroom||kind==F::RedMushroom) {
+                        for(int i=0;i<64;++i) {
+                            const int pz=z+difference(8),py=y+difference(4),px=x+difference(8);
+                            if(!local.Air(px,py,pz))continue;
+                            const auto below=local.Get(px,py-1,pz);
+                            if(kind==F::Fire) {
+                                if(below==id.netherrack)local.Set(px,py,pz,id.fire);
+                                else if(below==id.soulSoil||below==id.soulSand)local.Set(px,py,pz,id.soulFire);
+                            }else if(below==id.netherrack||below==id.crimsonNylium||below==id.warpedNylium||below==id.soulSoil)
+                                local.Set(px,py,pz,kind==F::BrownMushroom?id.brownMushroom:id.redMushroom);
+                        }
+                        return;
+                    }
+                    const uint16_t block=kind==F::Gold?id.gold:kind==F::Quartz?id.quartz:kind==F::Magma?id.magma:kind==F::Gravel?id.gravel:id.blackstone;
+                    NativeNetherOre(local,r,x,y,z,size,block);
+                });
+            }
+        }
+
+        void NativeAncientDebris(View& v,int64_t seed,int soulValley) {
+            const auto& id=I();
+            constexpr int sides[6][3]={{0,-1,0},{0,1,0},{0,0,-1},{0,0,1},{-1,0,0},{1,0,0}};
+            // Random walks can cross either side of a source chunk. Replay
+            // each source once; the eligibility pass never mutates raw chunks.
+            for(int oz=-1;oz<=1;++oz) for(int ox=-1;ox<=1;++ox) {
+                const int cx=v.chunkX+ox,cz=v.chunkZ+oz;
+                NativeNetherView local{v,{}};
+                // The observed biome call consumes one word for ordinary
+                // chunks and two for soul valleys. Mixed biome dispatch is
+                // still approximate; use the same center-biome sample here.
+                const int draws=v.BiomeAt(cx*16+8,64,cz*16+8)==soulValley?2:1;
+                NetherDebrisSchedule(seed,cx,cz,draws,[&](const NetherDebrisCluster& c) {
+                    for(int i=0;i<c.count;++i) {
+                        const auto [x,y,z]=c.candidates[i];
+                        const auto old=local.Get(x,y,z);
+                        if(old!=id.netherrack&&old!=id.basalt&&old!=id.blackstone)continue;
+                        bool exposed=false;
+                        for(const auto& d:sides)exposed|=local.Air(x+d[0],y+d[1],z+d[2]);
+                        if(!exposed)local.Set(x,y,z,id.debris);
+                    }
+                });
+            }
+        }
+
         // HugeFungusFeature: a stem of 4 to 13 blocks (some double width) with a cap of wart blocks
         // and shroomlights.
-        void HugeFungus(View& v, WorldRandom& r, int x, int y, int z, bool warped) {
+        void HugeFungus(View& v, bedrock::MersenneTwister& r, int x, int y, int z, bool warped) {
             const uint16_t nylium = warped ? I().warpedNylium : I().crimsonNylium;
-            if (v.Get(x, y - 1, z) != nylium)
-                return;
-            int height = r.NextIntBetweenInclusive(4, 13);
-            if (r.NextInt(12) == 0)
-                height *= 2;
-            if (y + height + 1 >= 127)
-                return;
+            int height = 4+r.NextInt(10);
+            if (r.NextInt(12) == 0) height *= 2;
+            if (y + height + 1 >= 127) return;
+            // Native fungus placement searches downward from the scattered
+            // height, aborting at liquid; the stem grows on a nylium surface.
+            while (y>0) {
+                const auto below=v.Get(x,y-1,z), here=v.Get(x,y,z);
+                if (below==I().lava || here==I().lava) return;
+                if (below==nylium && v.Air(x,y,z)) break;
+                --y;
+            }
+            if (y<=0) return;
             const bool thick = r.NextFloat() < 0.06f;
             const uint16_t stem = warped ? I().warpedStem : I().crimsonStem;
             const uint16_t hat = warped ? I().warpedWart : I().wartBlock;
@@ -245,6 +662,8 @@ namespace perlite::vanilla {
                          deltas = BiomeIndex("basalt_deltas");
         View v{chunkX, chunkZ, region, out};
         const Ids& id = I();
+        NativeNetherFeatures(v,seed);
+        NativeAncientDebris(v,seed,soulValley);
         for (int oz = -1; oz <= 1; oz++)
             for (int ox = -1; ox <= 1; ox++) {
                 const int minX = (chunkX + ox) * 16, minZ = (chunkZ + oz) * 16;
@@ -256,84 +675,29 @@ namespace perlite::vanilla {
                 };
                 const auto rand16 = [](WorldRandom& r) { return r.NextInt(16); };
 
-                // Fire on netherrack (soul fire on soul soil in the valley).
-                {
-                    WorldRandom r = feature(9);
-                    const int count = r.NextInt(r.NextInt(4) + 1) + 1;
-                    for (int n = 0; n < count; n++) {
-                        const int x = minX + rand16(r), z = minZ + rand16(r), y = 4 + r.NextInt(120);
-                        const bool soul = biome == soulValley;
-                        Patch(v, r, x, y, z, 64, 7, 3, [&](int px, int py, int pz) {
-                            const uint16_t below = v.Get(px, py - 1, pz);
-                            if (v.Air(px, py, pz) && (soul ? (below == id.soulSoil || below == id.soulSand) : below == id.netherrack))
-                                v.Set(px, py, pz, soul ? id.soulFire : id.fire);
-                        });
-                    }
-                }
-                // Glowstone: a few blobs anywhere, ten more biased to the bottom.
-                {
-                    WorldRandom r = feature(7);
-                    const int extra = r.NextInt(r.NextInt(10) + 1);
-                    for (int n = 0; n < extra; n++)
-                        Glowstone(v, r, minX + rand16(r), 4 + r.NextInt(120), minZ + rand16(r));
-                    for (int n = 0; n < 10; n++)
-                        Glowstone(v, r, minX + rand16(r), r.NextInt(128), minZ + rand16(r));
-                }
-                // Mushrooms (wastes and valleys), on the floor.
-                if (biome == wastes || biome == soulValley) {
-                    WorldRandom r = feature(9);
-                    for (uint16_t shroom : {id.brownMushroom, id.redMushroom})
-                        if (r.NextInt(2) == 0) {
-                            const int x = minX + rand16(r), z = minZ + rand16(r), y = r.NextInt(128);
-                            Patch(v, r, x, y, z, 64, 7, 3, [&](int px, int py, int pz) {
-                                if (v.Air(px, py, pz) && v.Get(px, py - 1, pz) == id.netherrack)
-                                    v.Set(px, py, pz, shroom);
-                            });
-                        }
-                }
-                // Ores.
-                {
-                    WorldRandom r = feature(6);
-                    const std::vector<uint16_t> rack{id.netherrack};
-                    for (int n = 0; n < 4; n++) // magma, y 27-36
-                        Ore(v, r, minX + rand16(r), 27 + r.NextInt(10), minZ + rand16(r), 33, rack, id.magma, 0.0f);
-                    for (int n = 0; n < 2; n++) // gravel, y 5-41
-                        Ore(v, r, minX + rand16(r), 5 + r.NextInt(37), minZ + rand16(r), 33, rack, id.gravel, 0.0f);
-                    for (int n = 0; n < 2; n++) // blackstone, y 5-31
-                        Ore(v, r, minX + rand16(r), 5 + r.NextInt(27), minZ + rand16(r), 33, rack, id.blackstone, 0.0f);
-                    const int goldCount = biome == deltas ? 20 : 10, quartzCount = biome == deltas ? 32 : 16;
-                    for (int n = 0; n < goldCount; n++) // gold, y 10-117
-                        Ore(v, r, minX + rand16(r), 10 + r.NextInt(108), minZ + rand16(r), 10, rack, id.gold, 0.0f);
-                    for (int n = 0; n < quartzCount; n++) // quartz, y 10-117
-                        Ore(v, r, minX + rand16(r), 10 + r.NextInt(108), minZ + rand16(r), 14, rack, id.quartz, 0.0f);
-                    if (biome == soulValley)
-                        for (int n = 0; n < 12; n++) // soul sand, y 0-31
-                            Ore(v, r, minX + rand16(r), r.NextInt(32), minZ + rand16(r), 12, rack, id.soulSand, 0.0f);
-                    // Ancient debris: one large vein low down, one small anywhere; buried.
-                    const std::vector<uint16_t> debrisIn{id.netherrack, id.basalt, id.blackstone};
-                    Ore(v, r, minX + rand16(r), 8 + (r.NextInt(9) + r.NextInt(9)), minZ + rand16(r), 3, debrisIn, id.debris, 1.0f);
-                    Ore(v, r, minX + rand16(r), 8 + r.NextInt(112), minZ + rand16(r), 2, debrisIn, id.debris, 1.0f);
-                }
-                // Lava springs: eight open to the air, sixteen closed in rock.
-                {
-                    WorldRandom r = feature(8);
-                    for (int n = 0; n < 8; n++)
-                        Spring(v, minX + rand16(r), 4 + r.NextInt(120), minZ + rand16(r), false);
-                    for (int n = 0; n < 16; n++)
-                        Spring(v, minX + rand16(r), 10 + r.NextInt(108), minZ + rand16(r), true);
-                }
+                // Keep the existing independent seed of the still-approximate
+                // forest/delta vegetation pass until that pass is replaced.
+                index=4+(biome==wastes||biome==soulValley?1:0);
                 // Fungus forests: the huge fungi on every floor, and roots, sprouts and vines.
                 if (biome == crimson || biome == warped) {
                     WorldRandom r = feature(9);
                     const bool w = biome == warped;
+                    // Retain the old patch stream independently of the new
+                    // fungus scatter until the small plants are native too.
+                    WorldRandom old = r;
                     for (int n = 0; n < 8; n++) {
-                        const int x = minX + rand16(r), z = minZ + rand16(r);
-                        for (int y = 32; y < 120; y++)
-                            if (v.Air(x, y, z) && v.Get(x, y - 1, z) == (w ? id.warpedNylium : id.crimsonNylium)) {
-                                HugeFungus(v, r, x, y, z, w);
-                                break;
-                            }
+                        const int x=minX+rand16(old),z=minZ+rand16(old);
+                        (void)x;(void)z;
                     }
+                    const uint32_t level=static_cast<uint32_t>(seed);
+                    const uint32_t ruleSeed=bedrock::FeatureRuleSeed(bedrock::DecorationSeed(level,bedrock::LargeFeatureMultipliers(level),chunkX+ox,chunkZ+oz),
+                         bedrock::FeatureRuleHash(w?"minecraft:huge_warped_fungus_feature":"minecraft:huge_crimson_fungus_feature"));
+                    bedrock::MersenneTwister scatter(ruleSeed), shape(ruleSeed);
+                    for(int n=0;n<8;++n) {
+                        const int x=minX+scatter.NextInt(16), z=minZ+scatter.NextInt(16), y=scatter.NextInt(120);
+                        if(v.BiomeAt(x,y,z)==biome) HugeFungus(v,shape,x,y,z,w);
+                    }
+                    r=old;
                     for (int n = 0; n < 6; n++) {
                         const int x = minX + rand16(r), z = minZ + rand16(r), y = r.NextInt(128);
                         Patch(v, r, x, y, z, 64, 7, 3, [&](int px, int py, int pz) {
@@ -375,5 +739,6 @@ namespace perlite::vanilla {
                     }
                 }
             }
+        NativeSoulSand(v,seed,soulValley);
     }
 }

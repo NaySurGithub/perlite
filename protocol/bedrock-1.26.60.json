@@ -8854,12 +8854,12 @@
       "container",
       [
         {
-          "name": "runtime_entity_id",
+          "name": "item_runtime_id",
           "type": "varint64"
         },
         {
-          "name": "target",
-          "type": "varint"
+          "name": "taker_runtime_id",
+          "type": "varint64"
         }
       ]
     ],

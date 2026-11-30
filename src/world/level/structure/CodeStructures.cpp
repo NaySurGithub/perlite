@@ -6,7 +6,9 @@
 
 #include "world/level/block/BlockCatalog.hpp"
 #include "world/level/block/Blocks.hpp"
+#include "world/level/block/Waterlog.hpp"
 #include "world/level/levelgen/vanilla/BiomeData.hpp"
+#include "world/level/levelgen/bedrock/Random.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -628,104 +630,219 @@ namespace perlite::structure {
     }
 
     // --- Nether fortress ----------------------------------------------------------------------
-    bool BuildFortress(WorldRandom& r, const WorldProbe& probe, int chunkX, int chunkZ, Start& start) {
-        const int cx = chunkX * 16 + 2, cz = chunkZ * 16 + 2;
-        const int y = 48 + r.NextInt(22);
-        (void)probe;
-        const auto bridge = [&](int x, int z, bool alongX, int length) {
-            const int sx = alongX ? length : 5, sz = alongX ? 5 : length;
-            const Box box{x, y - 10, z, x + sx - 1, y + 5, z + sz - 1};
-            if (Clashes(start, box))
-                return false;
-            Builder b("code/fortress_bridge", sx, 16, sz);
-            for (int i = 0; i < length; i++)
-                for (int w = 0; w < 5; w++) {
-                    const int lx = alongX ? i : w, lz = alongX ? w : i;
-                    b.Set(lx, 10, lz, "minecraft:nether_bricks");
-                    for (int h = 11; h <= 14; h++)
-                        b.Set(lx, h, lz, "minecraft:air");
-                    if (w == 0 || w == 4)
-                        b.Set(lx, 11, lz, i % 4 == 2 ? "minecraft:nether_brick_fence[east=true,west=true,north=true,south=true]" : "minecraft:nether_bricks");
-                }
-            // Pillars down into the lava.
-            for (int i = 2; i < length; i += 6)
-                for (int h = 0; h < 10; h++)
-                    for (int w = 1; w <= 3; w++)
-                        b.Set(alongX ? i : w, h, alongX ? w : i, "minecraft:nether_bricks");
-            AddPiece(start, b.Done(), 0, x, y - 10, z);
-            return true;
+    namespace {
+        enum FortressKind { Bridge, Crossing, RoomCrossing, RoomStairs, Throne, Entrance,
+                            Corridor, CorridorCrossing, RightTurn, LeftTurn, CorridorStairs,
+                            Balcony, WartRoom, EndFiller };
+        struct FortressSpec { int w,h,l,ox,oy,weight,limit; bool repeat; };
+        constexpr FortressSpec fortressSpecs[] = {
+            {5,10,19,-1,-3,30,0,true}, {19,10,19,-8,-3,10,4,false},
+            {7,9,7,-2,0,10,4,false}, {7,11,7,-2,0,10,3,false},
+            {7,8,9,-2,0,5,2,false}, {13,14,13,-5,-3,5,1,false},
+            {5,7,5,-1,0,25,0,true}, {5,7,5,-1,0,15,5,false},
+            {5,7,5,-1,0,5,10,false}, {5,7,5,-1,0,5,10,false},
+            {5,14,10,-1,-7,10,3,true}, {9,7,9,-3,0,7,2,false},
+            {13,14,13,-5,-3,5,2,false}, {5,10,8,-1,-3,0,0,false}
         };
-        const auto room = [&](int x, int z, int kind) {
-            const Box box{x, y, z, x + 12, y + 8, z + 12};
-            if (Clashes(start, box))
-                return false;
-            Builder b(kind == 0 ? "code/fortress_throne" : kind == 1 ? "code/fortress_wart_room" : "code/fortress_room", 13, 9, 13);
-            b.Hollow(0, 0, 0, 12, 8, 12, "minecraft:nether_bricks");
-            for (int i = 4; i <= 8; i++) {
-                b.Set(i, 1, 0, "minecraft:air");
-                b.Set(i, 2, 0, "minecraft:air");
-                b.Set(i, 1, 12, "minecraft:air");
-                b.Set(i, 2, 12, "minecraft:air");
-                b.Set(0, 1, i, "minecraft:air");
-                b.Set(0, 2, i, "minecraft:air");
-                b.Set(12, 1, i, "minecraft:air");
-                b.Set(12, 2, i, "minecraft:air");
-            }
-            for (int i = 2; i <= 10; i += 2)
-                for (const int w : {0, 12}) {
-                    b.Set(i, 4, w, "minecraft:nether_brick_fence[east=true,west=true]");
-                    b.Set(w, 4, i, "minecraft:nether_brick_fence[north=true,south=true]");
-                }
-            if (kind == 0) {
-                // The blaze spawner on its stand.
-                b.Fill(5, 1, 5, 7, 1, 7, "minecraft:nether_bricks");
-                b.Spawner(6, 2, 6, "minecraft:blaze");
-                b.Mob(4, 1, 4, "minecraft:blaze");
-            } else if (kind == 1) {
-                // Nether wart on soul sand, stairs around it.
-                b.Fill(3, 1, 3, 9, 1, 9, "minecraft:soul_sand");
-                b.Fill(3, 2, 3, 9, 2, 9, "minecraft:nether_wart[age=3]");
-                b.Fill(2, 1, 2, 10, 1, 2, "minecraft:nether_brick_stairs[facing=south]");
-            } else {
-                b.Chest(2, 1, 2, "south", "chests/nether_bridge");
-                b.Mob(6, 1, 6, "minecraft:wither_skeleton");
-            }
-            AddPiece(start, b.Done(), 0, x, y, z);
-            return true;
-        };
-        room(cx, cz, 0);
-        int made = 0;
-        struct Arm {
-            int x, z, dx, dz, depth;
-        };
-        std::vector<Arm> arms = {{cx + 13, cz + 4, 1, 0, 0}, {cx - 1, cz + 4, -1, 0, 0}, {cx + 4, cz + 13, 0, 1, 0}, {cx + 4, cz - 1, 0, -1, 0}};
-        while (!arms.empty() && made < 24) {
-            const Arm a = arms.back();
-            arms.pop_back();
-            if (a.depth > 4)
-                continue;
-            const int length = 10 + r.NextInt(12);
-            const bool alongX = a.dx != 0;
-            const int bx = a.dx < 0 ? a.x - length + 1 : a.x, bz = a.dz < 0 ? a.z - length + 1 : a.z;
-            if (!bridge(bx, bz, alongX, length))
-                continue;
-            made++;
-            const int ex = a.x + a.dx * length, ez = a.z + a.dz * length;
-            const int rx = alongX ? (a.dx > 0 ? ex : ex - 12) : ex - 4, rz = alongX ? ez - 4 : (a.dz > 0 ? ez : ez - 12);
-            if (room(rx, rz, r.NextInt(3))) {
-                made++;
-                if (alongX) {
-                    arms.push_back({a.dx > 0 ? rx + 13 : rx - 1, rz + 4, a.dx, 0, a.depth + 1});
-                    if (r.NextInt(2))
-                        arms.push_back({rx + 4, rz + 13, 0, 1, a.depth + 1});
-                } else {
-                    arms.push_back({rx + 4, a.dz > 0 ? rz + 13 : rz - 1, 0, a.dz, a.depth + 1});
-                    if (r.NextInt(2))
-                        arms.push_back({rx + 13, rz + 4, 1, 0, a.depth + 1});
-                }
+        constexpr const char* fortressNames[] = {"bridge", "crossing", "room_crossing", "room_stairs", "throne", "entrance",
+            "corridor", "corridor_crossing", "right_turn", "left_turn", "corridor_stairs", "balcony", "wart_room", "end_filler"};
+        struct FortressNode { int kind, direction, depth; Box box; int extra=0; };
+        Box FortressBox(int kind,int dir,int x,int y,int z) {
+            const auto& s=fortressSpecs[kind]; y+=s.oy;
+            switch(dir) {
+            case 0: return {x+s.ox,y,z,x+s.ox+s.w-1,y+s.h-1,z+s.l-1};
+            case 1: return {x-s.l+1,y,z+s.ox,x,y+s.h-1,z+s.ox+s.w-1};
+            case 2: return {x+s.ox,y,z-s.l+1,x+s.ox+s.w-1,y+s.h-1,z};
+            default:return {x,y,z+s.ox,x+s.l-1,y+s.h-1,z+s.ox+s.w-1};
             }
         }
-        return true;
+        // Layout follows the native weighted bridge/castle pools and shared region stream.
+        // Directions are south, west, north, east; bounds are inclusive.
+        std::vector<FortressNode> FortressLayout(int64_t seed,int cx,int cz) {
+            const auto region=[](int v){return v/30-(v%30<0);};
+            bedrock::MersenneTwister rng(bedrock::RegionSeed(static_cast<uint32_t>(seed),region(cx),region(cz),30084232));
+            rng.Skip(3); // two candidate offsets, then fortress/bastion selection
+            const int x=cx*16+2,z=cz*16+2;
+            std::vector<FortressNode> nodes{{Crossing,rng.NextInt(4),0,{x,64,z,x+18,73,z+18}}};
+            std::vector<size_t> pending;
+            std::array<int,14> used{};
+            std::array<std::vector<int>,2> pools{{{0,1,2,3,4,5},{6,7,8,9,10,11,12}}};
+            int last=-1;
+            const auto fits=[&](const Box& b){return b.y0>10 && std::ranges::none_of(nodes,[&](const auto& p){return p.box.Intersects(b);});};
+            const auto add=[&](int px,int py,int pz,int d,int depth,bool castle) {
+                auto& pool=pools[castle]; int total=0; bool hasLimited=false;
+                for(int k:pool){total+=fortressSpecs[k].weight;hasLimited|=fortressSpecs[k].limit!=0;}
+                const bool inRange=std::abs(px-x)<=112 && std::abs(pz-z)<=112;
+                if(inRange && depth<=29 && hasLimited) {
+                    for(int attempt=0;attempt<5;++attempt) {
+                        int roll=rng.NextInt(total);
+                        for(auto it=pool.begin();it!=pool.end();++it) {
+                            const int k=*it;const auto& s=fortressSpecs[k];roll-=s.weight;
+                            if(roll>=0) continue;
+                            if(k==last&&!s.repeat)break;
+                            const auto b=FortressBox(k,d,px,py,pz);if(!fits(b))continue;
+                            const int extra=(k==RightTurn||k==LeftTurn)?(rng.NextInt(3)==0):0;
+                            last=k;if(++used[k]==s.limit&&s.limit)pool.erase(it);
+                            pending.push_back(nodes.size());nodes.push_back({k,d,depth+1,b,extra});return;
+                        }
+                    }
+                }
+                const auto b=FortressBox(EndFiller,d,px,py,pz);
+                if(fits(b)) {
+                    const int extra=rng.NextInt();
+                    pending.push_back(nodes.size());nodes.push_back({EndFiller,d,depth+(inRange?1:0),b,extra});
+                }
+            };
+            const auto expand=[&](FortressNode n) {
+                const Box b=n.box;const int d=n.direction;
+                const auto forward=[&](int h,int v,bool c) {
+                    switch(d){case 0:add(b.x0+h,b.y0+v,b.z1+1,0,n.depth,c);break;
+                    case 1:add(b.x0-1,b.y0+v,b.z0+h,1,n.depth,c);break;
+                    case 2:add(b.x0+h,b.y0+v,b.z0-1,2,n.depth,c);break;
+                    default:add(b.x1+1,b.y0+v,b.z0+h,3,n.depth,c);break;}
+                };
+                const auto side=[&](int h,int v,bool c,bool positive) {
+                    if(d==0||d==2)add(positive?b.x1+1:b.x0-1,b.y0+v,b.z0+h,positive?3:1,n.depth,c);
+                    else add(b.x0+h,b.y0+v,positive?b.z1+1:b.z0-1,positive?0:2,n.depth,c);
+                };
+                switch(n.kind) {
+                case Bridge:forward(1,3,false);break;
+                case Crossing:forward(8,3,false);side(8,3,false,false);side(8,3,false,true);break;
+                case RoomCrossing:forward(2,0,false);side(2,0,false,false);side(2,0,false,true);break;
+                case RoomStairs:side(2,6,false,true);break;
+                case Entrance:forward(5,3,true);break;
+                case Corridor:case CorridorStairs:forward(1,0,true);break;
+                case CorridorCrossing:forward(1,0,true);side(1,0,true,false);side(1,0,true,true);break;
+                case RightTurn:side(1,0,true,true);break;
+                case LeftTurn:side(1,0,true,false);break;
+                case Balcony:{const int h=(d==1||d==2)?5:1;side(h,0,rng.NextInt(8)>0,false);side(h,0,rng.NextInt(8)>0,true);break;}
+                case WartRoom:forward(5,3,true);forward(5,11,true);break;
+                default:break;
+                }
+            };
+            expand(nodes.front());
+            while(!pending.empty()) {
+                const auto i=static_cast<size_t>(rng.NextInt(static_cast<int>(pending.size())));
+                const auto n=nodes[pending[i]];pending.erase(pending.begin()+static_cast<std::ptrdiff_t>(i));expand(n);
+            }
+            int low=64,high=73;for(const auto& n:nodes){low=std::min(low,n.box.y0);high=std::max(high,n.box.y1);}
+            const int bound=70-(high-low)-48;
+            const int dy=48+(bound>=2?rng.NextInt(bound):0)-low;
+            for(auto& n:nodes){n.box.y0+=dy;n.box.y1+=dy;}
+            return nodes;
+        }
+        // The bridge geometry is validated against native crossing samples. Other rooms use
+        // dimension-correct procedural templates; their internal blocks remain approximate.
+        std::shared_ptr<const Template> FortressTemplate(int kind,int extra) {
+            const auto& s=fortressSpecs[kind];
+            Builder b(std::string("code/fortress_")+fortressNames[kind],s.w,s.h,s.l);
+            constexpr auto brick="minecraft:nether_bricks", air="minecraft:air";
+            constexpr auto fenceX="minecraft:nether_brick_fence[east=true,west=true]";
+            constexpr auto fenceZ="minecraft:nether_brick_fence[north=true,south=true]";
+            auto support=[&](int x0,int z0,int x1,int z1){for(int x=x0;x<=x1;++x)for(int z=z0;z<=z1;++z)b.Support(x,z);};
+            if(kind==Crossing) {
+                b.Fill(7,3,0,11,4,18,brick);b.Fill(0,3,7,18,4,11,brick);
+                b.Fill(7,5,0,11,7,18,air);b.Fill(0,5,7,18,7,11,air);
+                for(int edge:{7,11}){
+                    b.Fill(edge,5,0,edge,5,7,brick);b.Fill(edge,5,11,edge,5,18,brick);
+                    b.Fill(0,5,edge,6,5,edge,brick);b.Fill(12,5,edge,18,5,edge,brick);
+                }
+                for(int lo:{0,13}){b.Fill(7,2,lo,11,2,lo+5,brick);b.Fill(lo,2,7,lo+5,2,11,brick);}
+                for(int lo:{0,15}){b.Fill(7,0,lo,11,1,lo+3,brick);b.Fill(lo,0,7,lo+3,1,11,brick);}
+                support(7,0,11,2);support(7,16,11,18);support(0,7,2,11);support(16,7,18,11);
+            } else if(kind==Bridge) {
+                b.Fill(0,3,0,4,4,18,brick);b.Fill(1,5,0,3,7,18,air);
+                b.Fill(0,5,0,0,5,18,brick);b.Fill(4,5,0,4,5,18,brick);
+                for(int lo:{0,13})b.Fill(0,2,lo,4,2,lo+5,brick);
+                for(int lo:{0,15})b.Fill(0,0,lo,4,1,lo+3,brick);
+                for(int z:{1,4,14,17})for(int x:{0,4})b.Fill(x,1,z,x,4,z,fenceZ);
+                support(0,0,4,2);support(0,16,4,18);
+            } else if(kind==EndFiller) {
+                bedrock::MersenneTwister r(static_cast<uint32_t>(extra));
+                for(int x=0;x<5;++x)for(int y:{3,4})b.Fill(x,y,0,x,y,r.NextInt(8),brick);
+                for(int x:{0,4})b.Fill(x,5,0,x,5,r.NextInt(8),brick);
+                for(int x=0;x<5;++x){b.Fill(x,2,0,x,2,r.NextInt(5),brick);for(int y=0;y<=1;++y)b.Fill(x,y,0,x,y,r.NextInt(3),brick);}
+            } else if(kind==RoomCrossing) {
+                b.Fill(0,0,0,6,1,6,brick);b.Fill(0,2,0,6,7,6,air);
+                for(int x:{0,6})for(int z:{0,6})b.Fill(x,2,z,x,6,z,brick);
+                for(int i:{0,6}){b.Fill(i,2,0,i,6,1,brick);b.Fill(i,2,5,i,6,6,brick);b.Fill(0,2,i,1,6,i,brick);b.Fill(5,2,i,6,6,i,brick);
+                    b.Fill(i,6,2,i,6,4,brick);b.Fill(2,6,i,4,6,i,brick);
+                    b.Fill(i,5,2,i,5,4,fenceZ);b.Fill(2,5,i,4,5,i,fenceX);}
+                support(0,0,6,6);
+            } else if(kind==RoomStairs) {
+                b.Fill(0,0,0,6,1,6,brick);b.Fill(0,2,0,6,10,6,air);
+                b.Fill(0,2,0,1,8,6,brick);b.Fill(5,2,0,6,8,6,brick);b.Fill(2,2,6,4,8,6,brick);
+                for(int x=1;x<=5;++x){b.Fill(x,2,2,x,x+1,5,brick);b.Fill(x,x+2,2,x,x+2,5,"minecraft:nether_brick_stairs[facing=east]");}
+                b.Fill(6,6,2,6,9,4,air);support(0,0,6,6);
+            } else if(kind==Throne) {
+                b.Fill(0,2,0,6,7,7,air);b.Fill(1,0,0,5,1,7,brick);
+                b.Fill(1,2,1,5,2,7,brick);b.Fill(1,3,2,5,3,7,brick);b.Fill(1,4,3,5,4,7,brick);
+                for(int x:{1,5}) {b.Fill(x,2,0,x,4,2,brick);b.Fill(x,5,2,x,5,3,brick);}
+                for(int x:{0,6}) {b.Fill(x,5,3,x,5,8,brick);b.Fill(x,6,3,x,6,8,fenceZ);}
+                b.Fill(1,5,8,5,5,8,brick);b.Fill(1,6,8,5,6,8,fenceX);b.Spawner(3,5,5,"minecraft:blaze");support(1,0,5,7);
+            } else if(kind==CorridorStairs) {
+                for(int z=0;z<10;++z){const int floor=std::max(1,8-z);b.Fill(0,0,z,4,floor,z,brick);b.Fill(1,floor+1,z,3,floor+4,z,air);
+                    b.Fill(0,floor+1,z,0,floor+4,z,brick);b.Fill(4,floor+1,z,4,floor+4,z,brick);b.Fill(0,floor+5,z,4,floor+5,z,brick);
+                    if(z<=7)b.Fill(1,floor+1,z,3,floor+1,z,"minecraft:nether_brick_stairs[facing=north]");}
+                support(0,0,4,9);
+            } else if(kind==Entrance||kind==WartRoom) {
+                b.Fill(0,3,0,12,4,12,brick);b.Fill(0,5,0,12,13,12,air);
+                // Thick exterior walls and the two-block roof with battlements.
+                for(int lo:{0,11}) {b.Fill(lo,5,0,lo+1,12,12,brick);b.Fill(0,5,lo,12,12,lo+1,brick);}
+                b.Fill(0,11,0,12,12,12,brick);
+                b.Fill(5,5,0,7,8,1,air);b.Fill(5,5,11,7,8,12,air);
+                for(int i=1;i<12;i+=2)for(int a:{0,12}){b.Fill(a,10,i,a,11,i,fenceZ);b.Fill(i,10,a,i,11,a,fenceX);}
+                for(int i=0;i<13;++i)for(int a:{0,12}) {
+                    b.Set(a,13,i,i%2==0?fenceZ:brick);b.Set(i,13,a,i%2==0?fenceX:brick);
+                }
+                for(int lo:{0,9}){b.Fill(lo,0,4,lo+3,1,8,brick);b.Fill(4,0,lo,8,1,lo+3,brick);}
+                b.Fill(0,2,4,12,2,8,brick);b.Fill(4,2,0,8,2,12,brick);
+                if(kind==Entrance){b.Fill(5,5,5,7,5,7,brick);b.Set(6,5,6,"minecraft:lava");}
+                else {
+                    // Stair flight from the lower entrance to the roof-level exit.
+                    for(int z=4;z<=11;++z) {
+                        const int y=z+1;
+                        b.Fill(5,5,z,7,y-1,z,brick);
+                        b.Fill(5,y,z,7,y,z,"minecraft:nether_brick_stairs[facing=north]");
+                        if(y<12)b.Fill(5,y+1,z,7,13,z,air);
+                    }
+                    for(int z:{9,10}) {
+                        b.Fill(2,5,z,3,5,z,brick);b.Fill(9,5,z,10,5,z,brick);
+                        b.Set(4,5,z,"minecraft:nether_brick_stairs[facing=west]");b.Set(8,5,z,"minecraft:nether_brick_stairs[facing=east]");
+                        b.Fill(2,6,z,10,7,z,air);
+                    }
+                    for(int x:{3,8}){b.Fill(x,4,4,x+1,4,8,"minecraft:soul_sand");b.Fill(x,5,4,x+1,5,8,"minecraft:nether_wart[age=3]");}
+                    b.Fill(5,13,11,7,13,12,air);
+                }
+                support(4,0,8,2);support(4,10,8,12);support(0,4,2,8);support(10,4,12,8);
+            } else if(kind==Balcony) {
+                b.Fill(0,0,0,8,1,8,brick);b.Fill(0,2,0,8,6,8,air);b.Fill(0,6,0,8,6,4,brick);
+                b.Fill(0,2,0,0,5,4,brick);b.Fill(8,2,0,8,5,4,brick);b.Fill(0,2,8,8,2,8,brick);b.Fill(0,3,8,8,3,8,fenceX);
+                b.Fill(0,2,1,0,4,3,air);b.Fill(8,2,1,8,4,3,air);b.Fill(0,2,5,0,4,7,air);b.Fill(8,2,5,8,4,7,air);support(0,0,8,8);
+            } else {
+                b.Fill(0,0,0,4,1,4,brick);b.Fill(0,2,0,4,5,4,air);b.Fill(0,6,0,4,6,4,brick);
+                b.Fill(0,2,0,0,5,4,brick);b.Fill(4,2,0,4,5,4,brick);
+                for(int x:{0,4})for(int z:{1,3})b.Fill(x,3,z,x,4,z,fenceZ);
+                if(kind==CorridorCrossing){b.Fill(0,2,1,0,5,3,air);b.Fill(4,2,1,4,5,3,air);}
+                if(kind==RightTurn||kind==LeftTurn){b.Fill(0,2,4,4,5,4,brick);for(int x:{1,3})b.Fill(x,3,4,x,4,4,fenceX);const int side=kind==RightTurn?4:0;b.Fill(side,2,1,side,5,3,air);if(extra)b.Chest(4-side+ (side==4?1:-1),2,3,"north","chests/nether_bridge");}
+                support(0,0,4,4);
+            }
+            return b.Done();
+        }
+    }
+
+    bool BuildFortress(WorldRandom& r, const WorldProbe& probe, int chunkX, int chunkZ, Start& start) {
+        (void)r;
+        const auto nodes=FortressLayout(probe.seed,chunkX,chunkZ);
+        std::map<std::pair<int,int>,std::shared_ptr<const Template>> templates;
+        for(const auto& n:nodes) {
+            auto key=std::pair{n.kind,n.extra};auto& tmpl=templates[key];if(!tmpl)tmpl=FortressTemplate(n.kind,n.extra);
+            Piece p;p.tmpl=tmpl;p.box=n.box;p.y=n.box.y0;
+            p.turns=n.direction&1;p.mirrorZ=n.direction>=2;
+            p.x=n.direction==1?n.box.x1:n.box.x0;p.z=n.direction==2?n.box.z1:n.box.z0;
+            start.pieces.push_back(std::move(p));
+        }
+        return !start.pieces.empty();
     }
 
     // --- Ocean monument -------------------------------------------------------------------------
@@ -882,7 +999,7 @@ namespace perlite::structure {
             }
             void Set(int x, int y, int z, uint16_t b) {
                 if (x >= 0 && x <= 15 && z >= 0 && z <= 15 && y > minY && y <= maxY)
-                    out.Set(x, y, z, b);
+                    waterlog::SetGenerated(out, x, y, z, b);
             }
         };
         constexpr std::pair<int, int> kSides4[4] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};

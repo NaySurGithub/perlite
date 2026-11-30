@@ -1,4 +1,5 @@
 #include "network/session/SessionInternal.hpp"
+#include "network/session/GameplayRules.hpp"
 
 namespace perlite {
     void Session::OnRespawn(std::span<const uint8_t> body) {
@@ -89,9 +90,14 @@ namespace perlite {
             lastHookZ = posZ;
             server.HookPlayerMove(*this);
         }
-        if (!awaitingDimensionAck)
-            MovementTick(in, previousY);
+        if (awaitingDimensionAck || dead)
+            return;
+        MovementTick(in, previousY);
         HandleBlockActions(in);
+        if (in.transaction)
+            HandleItemUse(in.transaction->data);
+        if (in.itemStackRequest)
+            HandleStackRequests(std::span<const proto::ItemStackRequest>(&*in.itemStackRequest, 1));
     }
 
     void Session::OnMovePlayer(std::span<const uint8_t> body) {
@@ -108,6 +114,9 @@ namespace perlite {
     }
 
     void Session::Teleport(double x, double y, double z) {
+        StopBreaking();
+        lastMoveX = x;
+        lastMoveZ = z;
         posX = x;
         posY = y;
         posZ = z;
@@ -139,15 +148,13 @@ namespace perlite {
         const auto has = [&](proto::InputData d) {
             return std::ranges::find(in.inputData, d) != in.inputData.end();
         };
-        const bool wasSprinting = sprinting, wasSwimming = swimming, wasGliding = gliding;
-        if (has(proto::InputData::StartSprinting))
-            sprinting = true;
-        if (has(proto::InputData::StopSprinting))
-            sprinting = false;
-        if (has(proto::InputData::Sprinting))
-            sprinting = true;
-        else if (!has(proto::InputData::StartSprinting) && sprinting && in.moveVector.z <= 0.0f)
-            sprinting = false;
+        const bool wasSwimming = swimming, wasGliding = gliding;
+        // The stop edge takes precedence over the level flag on the transition frame.
+        // Camera-relative/gamepad inputs need not have positive moveVector.z.
+        const bool moving = std::abs(in.moveVector.x) > 0.001f || std::abs(in.moveVector.z) > 0.001f ||
+                            std::abs(in.analogueMoveVector.x) > 0.001f || std::abs(in.analogueMoveVector.z) > 0.001f;
+        const bool wantsSprint = gameplay::SprintIntent(sprinting, has(proto::InputData::StartSprinting),
+            has(proto::InputData::StopSprinting), has(proto::InputData::Sprinting), moving);
         if (has(proto::InputData::StartSwimming))
             swimming = true;
         if (has(proto::InputData::StopSwimming))
@@ -162,9 +169,8 @@ namespace perlite {
             flying = false;
         if (gameMode != 1 && gameMode != 6 && flying && !(gameMode == 1))
             flying = false;
-        if (sprinting && food <= 6 && gameMode != 1)
-            sprinting = false;
-        if (wasSprinting != sprinting || wasSwimming != swimming || wasGliding != gliding)
+        SetSprinting(wantsSprint);
+        if (wasSwimming != swimming || wasGliding != gliding)
             dataDirty = true;
         if (gameMode == 1 || gameMode == 6 || dead) {
             fallDistance = 0;

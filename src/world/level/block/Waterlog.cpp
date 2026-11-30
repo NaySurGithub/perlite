@@ -62,6 +62,12 @@ namespace perlite::waterlog {
         return water;
     }
 
+    void SetGenerated(ChunkColumn& column,int x,int y,int z,uint16_t block,std::optional<bool> wet) {
+        const bool oldWet=IsWater(column.Get(x,y,z))||IsWater(column.GetLiquid(x,y,z));
+        column.Set(x,y,z,block);
+        column.SetLiquid(x,y,z,(NeedsWater(block)||(Holds(block)&&wet.value_or(oldWet)))?Water():BlockRegistry::kAir);
+    }
+
     void FillGenerated(ChunkColumn& column) {
         const uint16_t water = Water();
         if (water == BlockRegistry::kAir)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture 6,144 primary block identifiers from a local BDS Script API world.
+"""Capture sampled or full-chunk primary block identifiers from a local BDS Script API world.
 
 Use a dedicated, stopped reference server extraction, never a running server. A
 unique temporary world and behavior pack are created and removed; server.properties
@@ -24,8 +24,14 @@ def main():
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--chunk-x', type=int, default=0)
     parser.add_argument('--chunk-z', type=int, default=0)
+    parser.add_argument('--column-step', type=int, choices=(1, 2, 4), default=4, help='1 samples every block in the chunk')
+    parser.add_argument('--dimension', choices=('overworld', 'nether', 'the_end'), default='overworld')
+    parser.add_argument('--nether-biomes', action='store_true', help='also capture direct biome identifiers on the four-block grid')
+    parser.add_argument('--structure', help='structure observed in this chunk, for benchmark labeling')
     parser.add_argument('--server-version', default='1.26.65.1')
     args = parser.parse_args()
+    if args.nether_biomes and args.dimension != 'nether':
+        parser.error('--nether-biomes requires --dimension nether')
     base = args.bds_dir.resolve()
     exe = base / ('bedrock_server.exe' if os.name == 'nt' else 'bedrock_server')
     properties = base / 'server.properties'
@@ -45,6 +51,7 @@ def main():
     except FileExistsError:
         parser.error('another probe may be using this directory')
     x0, z0 = args.chunk_x * 16, args.chunk_z * 16
+    ymin, ymax = {"overworld": (-64, 320), "nether": (0, 128), "the_end": (0, 256)}[args.dimension]
     process = None
     log_path = args.output.with_suffix('.log').resolve()
     try:
@@ -56,20 +63,27 @@ def main():
             'modules': [{'type': 'script', 'language': 'javascript', 'uuid': str(uuid.uuid4()), 'version': [1, 0, 0], 'entry': 'scripts/main.js'}],
             'dependencies': [{'module_name': '@minecraft/server', 'version': '2.0.0'}]
         }), encoding='utf-8')
-        (pack / 'scripts' / 'main.js').write_text(f'const x0={x0},z0={z0};\n' + r'''
+        (pack / 'scripts' / 'main.js').write_text(f'const x0={x0},z0={z0},step={args.column_step},minY={ymin},maxY={ymax},dimension={json.dumps(args.dimension)},sampleBiomes={json.dumps(args.nether_biomes)};\n' + r'''
 import {world,system} from '@minecraft/server';
 let tries=0;
 const job=system.runInterval(()=>{
  if(++tries>100){system.clearRun(job);console.warn('PARITY_TIMEOUT');return;}
  try {
- const dim=world.getDimension('overworld');const rows=[];
- for(let x=x0;x<x0+16;x+=4)for(let z=z0;z<z0+16;z+=4){
-   const run=[];let prev='',start=-64;
-   for(let y=-64;y<320;y++){
+ const dim=world.getDimension(dimension);const rows=[];
+ for(let x=x0;x<x0+16;x+=step)for(let z=z0;z<z0+16;z+=step){
+   const run=[];let prev='',start=minY;
+   for(let y=minY;y<maxY;y++){
     const b=dim.getBlock({x,y,z});if(!b)return;
     const n=b.typeId;if(n!==prev){if(prev)run.push([start,y-1,prev]);prev=n;start=y;}
    }
-   run.push([start,319,prev]);rows.push([x,z,run]);
+   run.push([start,maxY-1,prev]);rows.push([x,z,run]);
+ }
+ if(sampleBiomes){
+  const biomes=[];
+  for(let x=x0;x<x0+16;x+=4)for(let z=z0;z<z0+16;z+=4)for(let y=0;y<128;y+=4){
+   const b=dim.getBiome({x,y,z});if(!b)return;biomes.push([x,y,z,b.id||String(b)]);
+  }
+  for(const row of biomes)console.warn('PARITY_BIOME '+JSON.stringify(row));
  }
  for(const row of rows)console.warn('PARITY_COLUMN '+JSON.stringify(row));
  console.warn('PARITY_DONE');system.clearRun(job);
@@ -97,7 +111,7 @@ const job=system.runInterval(()=>{
                 time.sleep(.1)
             else:
                 raise RuntimeError('BDS startup timed out')
-            process.stdin.write(f'tickingarea add circle {x0+8} 70 {z0+8} 2 parity-sample\n')
+            process.stdin.write(f'execute in {args.dimension} run tickingarea add circle {x0+8} 70 {z0+8} 2 parity-sample\n')
             process.stdin.flush()
             for _ in range(600):
                 text = log_path.read_text(encoding='utf-8', errors='replace')
@@ -109,14 +123,22 @@ const job=system.runInterval(()=>{
             else:
                 raise RuntimeError('BDS sample timed out; see log')
             columns = [json.loads(line.split('PARITY_COLUMN ', 1)[1]) for line in text.splitlines() if 'PARITY_COLUMN ' in line]
-            if len(columns) != 16 or sum(hi-lo+1 for _,_,runs in columns for lo,hi,_ in runs) != 6144:
+            expected_columns = (16 // args.column_step) ** 2
+            expected_blocks = expected_columns * (ymax-ymin)
+            if len(columns) != expected_columns or sum(hi-lo+1 for _,_,runs in columns for lo,hi,_ in runs) != expected_blocks:
                 raise RuntimeError('incomplete reference sample')
             actual_version = re.search(r'Version: ([\d.]+)', text)
             if actual_version and actual_version.group(1) != args.server_version:
                 raise RuntimeError('BDS version differs from --server-version: ' + actual_version.group(1))
-            args.output.write_text(json.dumps({'server_version': args.server_version, 'seed': args.seed, 'chunk': [args.chunk_x,args.chunk_z], 'measurement': 'primary block identifiers via Script API', 'columns': columns}, separators=(',', ':'))+'\n', encoding='utf-8')
+            fixture = {'server_version': args.server_version, 'seed': args.seed, 'chunk': [args.chunk_x,args.chunk_z], 'dimension': args.dimension, 'y_range': [ymin,ymax], 'structures_enabled': True, 'structure': args.structure, 'measurement': 'primary block identifiers via Script API', 'column_step': args.column_step, 'columns': columns}
+            if args.nether_biomes:
+                biomes = [json.loads(line.split('PARITY_BIOME ',1)[1]) for line in text.splitlines() if 'PARITY_BIOME ' in line]
+                if len(biomes) != 512 or len({tuple(row[:3]) for row in biomes}) != 512:
+                    raise RuntimeError('incomplete Nether biome sample')
+                fixture['biome_samples'] = biomes
+            args.output.write_text(json.dumps(fixture, separators=(',', ':'))+'\n', encoding='utf-8')
             process.stdin.write('stop\n'); process.stdin.flush(); process.wait(timeout=25)
-            print('Captured 6144 block identifiers in', args.output)
+            print(f'Captured {expected_blocks} block identifiers in', args.output)
     finally:
         if process is not None and process.poll() is None:
             process.terminate()

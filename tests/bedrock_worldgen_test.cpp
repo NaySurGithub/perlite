@@ -51,6 +51,25 @@ static void Mersenne() {
     }
     CHECK(ChunkSeed(1, 1) == 341872712u + 132899541u, "chunk seed");
     CHECK(RegionSeed(3, 0, 0, 2) == 5u, "region seed");
+    // Rule and scatter observations from BDS 1.26.66.1 (seed 42).
+    auto multipliers=LargeFeatureMultipliers(42);
+    CHECK(DecorationSeed(42,multipliers,1,0)==0x2ff0ee19u, "positive X decoration seed");
+    CHECK(DecorationSeed(42,multipliers,-1,0)==0xd00f11e7u, "negative X decoration seed");
+    CHECK(DecorationSeed(42,multipliers,0,1)==0x65f51ef3u, "positive Z decoration seed");
+    CHECK(DecorationSeed(42,multipliers,0,-1)==0x9a0ae10du, "negative Z decoration seed");
+    const auto hash=FeatureRuleHash("minecraft:overworld_underground_tuff_feature");
+    CHECK(hash==0xf210afa9u, "FNV-1 rule hash");
+    const auto seed=FeatureRuleSeed(42,hash);
+    CHECK(seed==0x904833c6u, "tuff rule seed");
+    MersenneTwister scatter(seed),shape(seed);
+    int z=scatter.NextInt(16),y=-64+scatter.NextInt(64),x=scatter.NextInt(16);
+    CHECK(x==5&&y==-59&&z==8,"first tuff origin %d %d %d",x,y,z);
+    z=scatter.NextInt(16);y=-64+scatter.NextInt(64);x=scatter.NextInt(16);
+    CHECK(x==2&&y==-40&&z==3,"second tuff origin %d %d %d",x,y,z);
+    CHECK(shape.NextU32()==3180424152u,"independent shape stream");
+    MersenneTwister redstone(FeatureRuleSeed(42,FeatureRuleHash("minecraft:overworld_underground_redstone_ore_lower_feature")));
+    z=redstone.NextInt(16);y=-96+redstone.NextInt(33)+redstone.NextInt(33);x=redstone.NextInt(16);
+    CHECK(x==9&&y==-55&&z==15,"triangular scatter %d %d %d",x,y,z);
 }
 
 static void Tree() {

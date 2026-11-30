@@ -47,11 +47,19 @@ namespace perlite {
         proto::ItemStackRequestPacket p;
         if (!Decode(body, p) || state != State::InGame)
             return;
+        HandleStackRequests(p.requests);
+    }
+
+    void Session::HandleStackRequests(std::span<const proto::ItemStackRequest> requests) {
         proto::ItemStackResponsePacket reply;
         bool armorChanged = false;
         bool containerChanged = false;
         bool inventoryRefresh = false;
-        for (const proto::ItemStackRequest& r : p.requests) {
+        for (const proto::ItemStackRequest& r : requests) {
+            if (dead || gameMode == 6 || isVisitor) {
+                reply.responses.push_back(MakeResponse(inventory, r.requestId, RequestResult{}));
+                continue;
+            }
             const bool furnace = inventory.containerKind >= 2 && inventory.container.size() == 3;
             const ItemStack smelted = furnace ? inventory.container[2] : ItemStack{};
             inventory.levels = xpLevel;
@@ -124,8 +132,10 @@ namespace perlite {
         if (!Decode(body, m) || state != State::InGame)
             return;
         if (m.selectedSlot < PlayerInventory::kHotbar) {
-            if (inventory.selected != m.selectedSlot)
+            if (inventory.selected != m.selectedSlot) {
                 StopUsing();
+                StopBreaking();
+            }
             inventory.selected = m.selectedSlot;
         }
     }

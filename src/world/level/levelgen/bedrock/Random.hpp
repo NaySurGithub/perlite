@@ -272,6 +272,17 @@ namespace perlite::bedrock {
         return levelSeed ^ (static_cast<uint32_t>(chunkZ) * m.second + static_cast<uint32_t>(chunkX) * m.first);
     }
 
+    // Feature-rule names use FNV-1 (multiply then XOR), unlike block-state
+    // palette hashes. Only the low 32 bits participate in the seed combine.
+    inline uint32_t FeatureRuleHash(std::string_view name) {
+        uint64_t h = 0xcbf29ce484222325ull;
+        for (unsigned char c : name) h = (h * 0x100000001b3ull) ^ c;
+        return static_cast<uint32_t>(h);
+    }
+    inline uint32_t FeatureRuleSeed(uint32_t base, uint32_t ruleHash) {
+        return base ^ (ruleHash + (base << 6) + (base >> 2) + 0x9e3779b9u);
+    }
+
     inline constexpr uint64_t kFnvOffsetBasis = 0xcbf29ce484222325ull;
     inline constexpr uint64_t kFnvPrime = 0x00000100000001b3ull;
     inline uint64_t FnvMix(uint64_t hash, uint64_t value) { return (hash ^ value) * kFnvPrime; }

@@ -22,6 +22,7 @@ namespace perlite::vanilla {
             int minY = -64, height = 384;
             std::string defaultBlock;
             DfPtr preliminary;
+            bool externalBedrockLayers = false;
         };
         static std::unique_ptr<VanillaMaterials> Load(const DataPack& pack, DensityGraph& graph, int seaLevel);
         static std::unique_ptr<VanillaMaterials> Load(const DataPack& pack, DensityGraph& graph, const Options& options);
@@ -50,6 +51,7 @@ namespace perlite::vanilla {
         int root = -1;
         int seaLevel = 63;
         int genMinY = -64, genMaxY = 319;
+        bool externalBedrockLayers = false;
         uint16_t stone = 0, water = 0, lava = 0, packedIce = 0, snowBlock = 0;
         std::array<uint16_t, 192> bands{};
         WorldRandom::Factory noiseRandom;

@@ -21,6 +21,7 @@ namespace perlite::structure {
         void Chest(int x, int y, int z, std::string_view facing, std::string_view lootTable);
         void Spawner(int x, int y, int z, std::string_view mob);
         void Mob(int x, int y, int z, std::string_view id);
+        void Support(int x,int z) { if(InBounds(x,0,z)) t->supportColumns.emplace_back(x,z); }
         bool InBounds(int x, int y, int z) const;
         std::shared_ptr<const Template> Done();
         int SizeX() const { return t->sx; }

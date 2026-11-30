@@ -124,7 +124,7 @@ namespace perlite {
             if (!chunkGen && distance < 24) return std::nullopt;
             const bool isSurface = water ? y >= surface-12 : y >= surface;
             const int light = Dark(px,y,pz) ? 0 : (Day() ? 15 : 7);
-            const int biome = column.QuartNet((px & 15)/4,(y-kMinY)/4,(pz & 15)/4);
+            const int biome = column.BlockNetBiome(px & 15,y,pz & 15);
             Candidate out{{biome,y,light,server.Config().difficulty,isSurface,water,distance,{}},
                           BlockRegistry::Instance().Name(below),y};
             return out;

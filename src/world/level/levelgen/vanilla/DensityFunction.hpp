@@ -49,6 +49,8 @@ namespace perlite::vanilla {
 
     uint64_t NextBackendInstance();
 
+    class LegacyNetherDensity;
+    class LegacyEndDensity;
     struct DfNode;
     using DfPtr = std::shared_ptr<const DfNode>;
 
@@ -94,6 +96,9 @@ namespace perlite::vanilla {
             Slice,
             DistanceToPoint,
             EndIslands,
+            NetherDensity,
+            EndDensity,
+            LegacyEndIslands,
             Unsupported
         };
         Op op = Op::Constant;
@@ -111,6 +116,8 @@ namespace perlite::vanilla {
         std::shared_ptr<const SplineNode> spline;
         std::shared_ptr<const BlendedNoise> blended;
         std::shared_ptr<const SimplexNoise> simplex;
+        std::shared_ptr<const LegacyNetherDensity> netherDensity;
+        std::shared_ptr<const LegacyEndDensity> endDensity;
         int point[3] = {0, 0, 0};
         int metric = 0;
         std::string unsupported;

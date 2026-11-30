@@ -246,7 +246,8 @@ if(NOT MSVC)
         src/world/level/levelgen/vanilla/VanillaAquifer.cpp
         src/world/level/levelgen/vanilla/VanillaMaterials.cpp
         src/world/level/levelgen/vanilla/VanillaCarvers.cpp
-        src/world/level/levelgen/vanilla/VanillaDimension.cpp)
+        src/world/level/levelgen/vanilla/VanillaDimension.cpp
+        src/world/level/levelgen/vanilla/NetherGen.cpp)
     file(GLOB PERLITE_BEDROCK_GEN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/world/level/levelgen/bedrock/*.cpp")
     list(APPEND PERLITE_STRICT_FP ${PERLITE_BEDROCK_GEN_SOURCES})
     set_source_files_properties(${PERLITE_STRICT_FP} TARGET_DIRECTORY perlite_objects PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")

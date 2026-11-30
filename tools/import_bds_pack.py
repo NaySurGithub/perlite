@@ -104,8 +104,10 @@ def import_pack(archive, destination):
                             write(path, data)
                 for rel, info in sorted(loose.items()):
                     write(rel, z.read(info))
+            # Built-in definitions are fallbacks; modern vanilla packs override them.
             for rel, info in definitions:
-                write(rel, z.read(info))
+                if rel not in files:
+                    write(rel, z.read(info))
         for folder in ('entities', 'shapes', 'biomes', 'spawn_rules', 'features', 'feature_rules'):
             if not (part / folder).is_dir() or not any((part / folder).iterdir()):
                 raise ValueError(f'incomplete import: missing {folder}')
@@ -115,7 +117,7 @@ def import_pack(archive, destination):
         with open(archive, 'rb') as file:
             for chunk in iter(lambda: file.read(1024 * 1024), b''):
                 digest.update(chunk)
-        (part / '.source').write_text(f'bds-pack 4 {ver}\n', encoding='utf-8')
+        (part / '.source').write_text(f'bds-pack 5 {ver}\n', encoding='utf-8')
         (part / '.archive-sha256').write_text(digest.hexdigest() + '\n', encoding='utf-8')
         # Refuse to replace an existing destination even if another import won the race.
         if destination.exists() or destination.is_symlink():

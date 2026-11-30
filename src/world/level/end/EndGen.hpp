@@ -5,6 +5,8 @@
 #include <functional>
 #include <vector>
 
+namespace perlite::vanilla { class LegacyEndDensity; }
+
 namespace perlite::theend {
     // One of the ten obsidian pillars around the main island, as the game lays them out from the
     // world seed: ten slots on a circle of radius 42, sizes shuffled over them.
@@ -26,11 +28,8 @@ namespace perlite::theend {
     // The End's features in one chunk: the obsidian pillars (and the bedrock under each crystal),
     // chorus plants on the highlands and the small floating islands. `region` holds the undecorated
     // chunks around (kDecorationSide x kDecorationSide, see Generator.hpp); only `out` is written.
-    struct Biomes {
-        int theEnd = -1, highlands = -1, smallIslands = -1;
-    };
     void Decorate(int64_t seed, int chunkX, int chunkZ, const ChunkColumn* const region[], ChunkColumn& out,
-                  const Biomes& biomes);
+                  const vanilla::LegacyEndDensity& density);
 
     // Every block of one pillar, in world coordinates (the respawn rebuilds them one by one).
     void PlaceSpike(const Spike& spike, const std::function<void(int x, int y, int z, uint16_t block)>& set);

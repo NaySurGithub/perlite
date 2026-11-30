@@ -1,4 +1,5 @@
 #include "world/level/levelgen/vanilla/DensityFunction.hpp"
+#include "world/level/levelgen/vanilla/NetherGen.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -443,6 +444,12 @@ namespace perlite::vanilla {
         }
         case O::OldBlendedNoise:
             return blended->Get(x, y, z);
+        case O::NetherDensity:
+            return netherDensity->At(x, y, z);
+        case O::EndDensity:
+            return endDensity->At(x,y,z);
+        case O::LegacyEndIslands:
+            return (endDensity->IslandHeight(x/8,z/8)-8.0f)/128.0f;
         case O::Slice:
             return in[0]->Eval(axis == 0 ? fromCoordinate : x, axis == 1 ? fromCoordinate : y, axis == 2 ? fromCoordinate : z);
         case O::DistanceToPoint: {
@@ -583,6 +590,7 @@ namespace perlite::vanilla {
             case O::ShiftB:
             case O::FindTopSurface:
             case O::EndIslands:
+            case O::LegacyEndIslands:
                 return false;
             case O::DistanceToPoint:
                 return true;
@@ -595,6 +603,8 @@ namespace perlite::vanilla {
             case O::Shift:
             case O::Interpolated:
             case O::OldBlendedNoise:
+            case O::NetherDensity:
+            case O::EndDensity:
                 return true;
             case O::Spline:
                 return !n.spline || SplineYDependent(*n.spline);

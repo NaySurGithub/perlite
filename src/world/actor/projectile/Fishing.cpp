@@ -35,7 +35,7 @@ namespace {
     }
     bool Jungle(ChunkManager& w,Cell p) {
         const auto* c=w.Column(p.x>>4,p.z>>4);if(!c)return false;
-        int id=c->QuartNet((p.x&15)>>2,std::clamp((p.y-kMinY)>>2,0,ChunkColumn::kQuartLayers-1),(p.z&15)>>2);
+        int id=c->BlockNetBiome(p.x&15,p.y,p.z&15);
         int i=bedrock::BiomeById(id);
         return i>=0&&std::string_view(bedrock::kBiomeTable[i].name).contains("jungle");
     }

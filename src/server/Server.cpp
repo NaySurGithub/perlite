@@ -1,5 +1,6 @@
 #include "world/container/ContainerKind.hpp"
 #include "server/Server.hpp"
+#include "network/session/GameplayRules.hpp"
 #include "world/level/end/DragonFight.hpp"
 #include "world/level/structure/Templates.hpp"
 #include "common/ParallelFor.hpp"
@@ -763,11 +764,12 @@ namespace perlite {
         if (itemEntities.empty())
             return;
         ChunkManager* world = chunks.get();
+        int minY = kMinY;
         const auto solid = [&](double x, double y, double z) {
             const int bx = static_cast<int>(std::floor(x)), by = static_cast<int>(std::floor(y)),
                       bz = static_cast<int>(std::floor(z));
-            if (by < kMinY)
-                return true;
+            if (by < minY)
+                return false;
             if (!world || !world->Peek({bx >> 4, bz >> 4}))
                 return true;
             // Items fall through plants, flowers, water and the like, as they pass through players.
@@ -779,16 +781,28 @@ namespace perlite {
         for (size_t i = 0; i < itemEntities.size();) {
             ItemEntity& it = itemEntities[i];
             world = LoadedWorld(it.dimension);
+            minY = RangeOf(it.dimension).minY;
+            const auto cx = static_cast<int>(std::floor(it.x)) >> 4;
+            const auto cz = static_cast<int>(std::floor(it.z)) >> 4;
+            if (!world || !world->Peek({cx, cz})) {
+                ++i;
+                continue;
+            }
             const std::vector<Session*>& players = byDimension[static_cast<size_t>(std::clamp(it.dimension, 0, kDimensionCount - 1))];
             it.age++;
             const double ox = it.x, oy = it.y, oz = it.z;
             it.vy -= 0.04;
             double ny = it.y + it.vy;
             it.onGround = false;
-            if (it.vy < 0 && solid(it.x, ny, it.z)) {
-                ny = std::floor(ny) + 1.0;
-                it.vy = 0;
-                it.onGround = true;
+            if (it.vy < 0) {
+                const auto landing = gameplay::ItemLanding(it.y, ny, [&](int y) {
+                    return solid(it.x, y, it.z);
+                });
+                if (landing) {
+                    ny = *landing;
+                    it.vy = 0;
+                    it.onGround = true;
+                }
             }
             it.y = ny;
             const double nx = it.x + it.vx, nz = it.z + it.vz;
@@ -804,7 +818,7 @@ namespace perlite {
             it.vx *= friction;
             it.vz *= friction;
             it.vy *= 0.98;
-            if (it.age > 6000) {
+            if (it.age >= 6000 || it.y < minY - 64) {
                 for (Session* s : players)
                     s->HideItem(it.id);
                 itemEntities.erase(itemEntities.begin() + static_cast<std::ptrdiff_t>(i));
@@ -839,14 +853,20 @@ namespace perlite {
                     if (left == it.stack.count)
                         continue;
                     s->SendInventory();
-                    for (Session* o : players)
-                        o->TakeItem(it.id, s->Id());
                     if (left == 0) {
-                        for (Session* o : players)
+                        for (Session* o : players) {
+                            o->TakeItem(it.id, s->Id());
                             o->HideItem(it.id);
+                        }
                         gone = true;
                     } else {
+                        // TakeItemActor removes the entire actor on the client. Refresh the
+                        // actor instead when the player only had room for part of the stack.
                         it.stack.count = static_cast<uint16_t>(left);
+                        for (Session* o : players) {
+                            o->HideItem(it.id);
+                            o->ShowItem(it);
+                        }
                     }
                     break;
                 }
@@ -1514,6 +1534,11 @@ namespace perlite {
         ChunkManager& world = World(dim);
         const DimensionRange range = RangeOf(dim);
         if (y < range.minY || y > range.MaxY() || !by.InReach(x, y, z) || !world.Peek({x >> 4, z >> 4})) {
+            if (y >= range.minY && y <= range.MaxY())
+                by.CorrectBlock(x, y, z);
+            return false;
+        }
+        if (by.Dead() || by.Visitor() || by.GameMode() == 2 || by.Spectator()) {
             by.CorrectBlock(x, y, z);
             return false;
         }
@@ -1523,7 +1548,8 @@ namespace perlite {
             return true;
         }
         const std::string name = BlockRegistry::Instance().Name(current);
-        if (!by.Creative() && (name == "minecraft:bedrock" || LootTables::Hardness(name) < 0)) {
+        if (name == "minecraft:water" || name == "minecraft:flowing_water" || name == "minecraft:lava" ||
+            name == "minecraft:flowing_lava" || (!by.Creative() && (name == "minecraft:bedrock" || LootTables::Hardness(name) < 0))) {
             by.CorrectBlock(x, y, z);
             return false;
         }

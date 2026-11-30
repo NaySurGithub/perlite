@@ -4,6 +4,8 @@
 #include <memory>
 
 namespace perlite::bedrock {
+    // World-independent simplex field used by the vanilla query.noise feature expressions.
+    float FeatureMolangNoise(float x,float z);
     // An immutable, data-driven subset of BDS's feature and rule language. Unknown
     // expressions and feature types are not interpreted as successful placements.
     // Decoration replays adjacent origin chunks and clips writes to the destination.

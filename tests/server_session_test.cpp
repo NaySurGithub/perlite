@@ -1139,12 +1139,51 @@ int main(int argc, char** argv) {
         stop.position = {1, -60, 1};
         carol.Send(stop);
         carol.Settle();
+        CHECK(survival.GetBlock(1, -60, 1, n) == perlin::abi::Status::Ok && n == "minecraft:stone");
+        proto::PlayerAuthInputPacket commit;
+        commit.position = {0.5f, -58.38f, 0.5f};
+        commit.inputData = {proto::InputData::ItemInteract};
+        commit.transaction.emplace();
+        commit.transaction->data.actionType = proto::TransactionUseItemActionType::BreakBlock;
+        commit.transaction->data.blockPosition = {1, -60, 1};
+        carol.Send(commit);
+        carol.Settle();
         CHECK(survival.GetBlock(1, -60, 1, n) == perlin::abi::Status::Ok && n == "minecraft:air");
         carol.inbox.clear();
         stop.position = {1, -64, 1};
         carol.Send(stop);
         carol.Settle();
         CHECK(survival.GetBlock(1, -64, 1, n) == perlin::abi::Status::Ok && n == "minecraft:bedrock");
+
+        // Sprint state and the advertised movement attribute survive unrelated
+        // attribute refreshes. StopSprinting wins on a mixed transition frame.
+        {
+            auto* session=survival.FindSession(1);
+            CHECK(session!=nullptr);
+            if(session){
+                proto::PlayerAuthInputPacket movement;
+                movement.position={0.5f,-58.38f,0.5f};
+                movement.moveVector={0.0f,1.0f};
+                movement.inputData={proto::InputData::StartSprinting,proto::InputData::Sprinting};
+                carol.inbox.clear();
+                carol.Send(movement);carol.Settle();
+                CHECK(session->Sprinting());
+                session->SetFood(18,5.0f);carol.Settle();
+                bool speedFound=false;
+                for(const auto& packet:carol.Take<proto::UpdateAttributesPacket>())
+                    for(const auto& attribute:packet.attributes)
+                        if(attribute.name=="minecraft:movement") {
+                            CHECK(std::abs(attribute.current-0.13f)<1e-5f);speedFound=true;
+                        }
+                CHECK(speedFound);
+                movement.inputData={proto::InputData::StopSprinting,proto::InputData::Sprinting};
+                carol.Send(movement);carol.Settle();CHECK(!session->Sprinting());
+                session->SetFood(6,0.0f);
+                movement.inputData={proto::InputData::StartSprinting};
+                carol.Send(movement);carol.Settle();CHECK(!session->Sprinting());
+                session->SetFood(20,5.0f);carol.Settle();
+            }
+        }
 
         // Survival digging shows the crack animation: a start event with the break speed, a stop on abort.
         {
@@ -1193,12 +1232,16 @@ int main(int argc, char** argv) {
             br.position = {1, -60, 1};
             br.face = 1;
             in.blockAction = std::vector{br};
+            in.inputData = {proto::InputData::BlockAction, proto::InputData::ItemInteract};
+            in.transaction.emplace();
+            in.transaction->data.actionType = proto::TransactionUseItemActionType::BreakBlock;
+            in.transaction->data.blockPosition = br.position;
             carol.Send(in);
             carol.Settle();
             const auto items = carol.Take<proto::AddItemEntityPacket>();
             if (items.empty())
                 std::printf("survival break dropped no item\n");
-            CHECK(!items.empty());
+            CHECK(items.size() == 1);
             CHECK(survival.GetBlock(1, -60, 1, n) == perlin::abi::Status::Ok && n == "minecraft:air");
             if (!items.empty()) {
                 const uint64_t itemId = items[0].runtimeEntityId;
@@ -1215,7 +1258,9 @@ int main(int argc, char** argv) {
                 carol.Send(walk);
                 carol.Settle(10);
                 const auto taken = carol.Take<proto::TakeItemEntityPacket>();
-                CHECK(!taken.empty());
+                CHECK(std::ranges::any_of(taken, [&](const auto& p) {
+                    return p.itemRuntimeId == itemId && p.takerRuntimeId == 1;
+                }));
             }
         }
 
@@ -1322,7 +1367,7 @@ int main(int argc, char** argv) {
                 carol.Settle(3);
                 bool picked = false;
                 for (const auto& tk : carol.Take<proto::TakeItemEntityPacket>())
-                    picked |= tk.target == arrowId;
+                    picked |= tk.itemRuntimeId == arrowId && tk.takerRuntimeId == 1;
                 CHECK(picked);
                 CHECK(survival.Mobs().Find(arrowId) == nullptr);
             }

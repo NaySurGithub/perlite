@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 
 namespace perlite {
     class ChunkColumn;
@@ -16,5 +17,7 @@ namespace perlite {
         // Gives water to the generated blocks that sit in water: always for kelp and seagrass, and for
         // the other blocks that hold water when water touches them.
         void FillGenerated(ChunkColumn& column);
+        // Replace both layers when writing structure pieces.
+        void SetGenerated(ChunkColumn& column,int x,int y,int z,uint16_t block,std::optional<bool> wet = std::nullopt);
     }
 }

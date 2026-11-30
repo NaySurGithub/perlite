@@ -263,6 +263,8 @@ namespace perlite {
         void OnAuthInput(std::span<const uint8_t> body);
         void OnMovePlayer(std::span<const uint8_t> body);
         void OnStackRequest(std::span<const uint8_t> body);
+        void HandleStackRequests(std::span<const proto2225::ItemStackRequest> requests);
+        void HandleItemUse(const proto2225::TransactionUseItem& use);
         void OnMobEquipment(std::span<const uint8_t> body);
         void OnTransaction(std::span<const uint8_t> body);
         void OnPlayerAction(std::span<const uint8_t> body);
@@ -284,6 +286,8 @@ namespace perlite {
         void HandleBlockActions(const proto2225::PlayerAuthInputPacket& in);
         void StartBreaking(int x, int y, int z, int face);
         void StopBreaking();
+        void FinishBreaking(int x, int y, int z);
+        void SetSprinting(bool value);
         void BreakingTick();
         double BreakProgressPerTick(const std::string& block) const;
         void BroadcastBreakEvent(int event, int x, int y, int z, int data) const;
@@ -405,6 +409,7 @@ namespace perlite {
             double speed = 0;
             double progress = 0;
             int punches = 0;
+            uint16_t block = 0;
         } breaking;
 
         double posX = 0.5, posY = 0, posZ = 0.5;

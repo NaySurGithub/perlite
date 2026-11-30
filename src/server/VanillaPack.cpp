@@ -27,7 +27,7 @@ namespace perlite::vanillapack {
         constexpr const char* kLinks = "https://net-secondary.web.minecraft-services.net/api/v1.0/download/links";
         constexpr const char* kMarker = ".source";
         // Bumped when the layout of the kept pack changes, so an older copy is rebuilt.
-        constexpr const char* kLayout = "bds-pack 4"; // 4: also the definitions/ spawn groups
+        constexpr const char* kLayout = "bds-pack 5"; // 5: vanilla pack overrides built-in definitions
 
         bool Complete(const fs::path& dir) {
             std::error_code ec;
@@ -298,7 +298,10 @@ namespace perlite::vanillapack {
                 mz_free(data);
             }
         }
+        // Modern vanilla packs override built-in legacy worldgen definitions.
         for (const Entry& e : definitions) {
+            if (written.contains(e.rel))
+                continue;
             size_t size = 0;
             void* data = mz_zip_reader_extract_to_heap(&archive, e.index, &size, 0);
             if (!data)

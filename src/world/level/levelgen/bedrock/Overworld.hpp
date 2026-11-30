@@ -52,6 +52,8 @@ namespace perlite::bedrock {
         OverworldBackend() = default;
         int PreliminarySurface(int quartX, int quartZ) const;
         int GroundAt(int x, int z) const;
+        int GeneratedGroundAt(int x, int z) const;
+        std::shared_ptr<const std::vector<int>> BiomeColumn(int x, int z) const;
         std::vector<int> BiomeSamples(int chunkX, int chunkZ) const;
         std::shared_ptr<const CornerColumns> Corners(int chunkX, int chunkZ) const;
 

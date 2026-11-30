@@ -576,6 +576,34 @@ namespace perlite::structure {
         return s;
     }
 
+    JavaState MirroredZ(const JavaState& in) {
+        JavaState s = in;
+        const auto reflect = [](std::string v) {
+            if (v == "north") return std::string("south");
+            if (v == "south") return std::string("north");
+            return v;
+        };
+        for (auto& [key, value] : s.props) {
+            if (key == "facing" || key == "horizontal_facing") value = reflect(value);
+            else if (key == "rotation") value = std::to_string((8 - std::atoi(value.c_str())) & 15);
+            else if (key == "orientation") {
+                const size_t u = value.find('_');
+                if (u != std::string::npos) value = reflect(value.substr(0,u)) + "_" + reflect(value.substr(u+1));
+            } else if (key == "shape" && s.name.contains("rail")) {
+                if (value.starts_with("ascending_")) value = "ascending_" + reflect(value.substr(10));
+                else if (value.starts_with("north_") && value != "north_south") value = "south_" + value.substr(6);
+                else if (value.starts_with("south_")) value = "north_" + value.substr(6);
+            } else if (key == "hinge" || (key == "type" && s.name.contains("chest")) || (key == "shape" && s.name.contains("stairs"))) {
+                if (value.ends_with("left")) value.replace(value.size()-4,4,"right");
+                else if (value.ends_with("right")) value.replace(value.size()-5,5,"left");
+            }
+        }
+        if (!in.Get("north").empty() && !in.Get("south").empty()) {
+            s.Set("north",in.Get("south")); s.Set("south",in.Get("north"));
+        }
+        return s;
+    }
+
     JavaState Rotated(const JavaState& in, int turns) {
         turns &= 3;
         if (turns == 0)

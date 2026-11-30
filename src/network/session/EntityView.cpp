@@ -7,6 +7,9 @@ namespace perlite {
         p.entityIdSelf = static_cast<int64_t>(item.id);
         p.runtimeEntityId = item.id;
         p.item = ToWire(item.stack);
+        // A world entity does not occupy an inventory stack-network-ID slot.
+        p.item.hasStackId = false;
+        p.item.stackId.reset();
         p.isFromFishing = item.fromFishing;
         p.position = {static_cast<float>(item.x), static_cast<float>(item.y), static_cast<float>(item.z)};
         p.velocity = {static_cast<float>(item.vx), static_cast<float>(item.vy), static_cast<float>(item.vz)};
@@ -29,8 +32,8 @@ namespace perlite {
 
     void Session::TakeItem(uint64_t itemId, uint64_t takerRuntimeId) {
         proto::TakeItemEntityPacket p;
-        p.runtimeEntityId = takerRuntimeId;
-        p.target = itemId;
+        p.itemRuntimeId = itemId;
+        p.takerRuntimeId = takerRuntimeId;
         Send(p);
     }
 

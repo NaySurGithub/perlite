@@ -23,6 +23,10 @@ namespace perlite {
     }
 
     void Session::SwitchDimension(int to, double x, double y, double z) {
+        StopBreaking();
+        SetSprinting(false);
+        lastMoveX = x;
+        lastMoveZ = z;
         CloseWindowFromServer();
         server.CloseContainer(*this);
         proto::ChangeDimensionPacket change;

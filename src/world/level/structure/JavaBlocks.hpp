@@ -22,6 +22,8 @@ namespace perlite::structure {
     // The state turned clockwise by quarter turns (facing, axis, rotation, connections, rail shapes,
     // jigsaw orientation), as the game rotates blocks when it places a rotated template.
     JavaState Rotated(const JavaState& state, int quarterTurns);
+    // Reflection along the template Z axis, before rotation.
+    JavaState MirroredZ(const JavaState& state);
     // The Bedrock block for a template state (cached; thread-safe). Air when nothing fits.
     uint16_t ToBedrock(const JavaState& state);
     // The Bedrock state text (for tests and logs).

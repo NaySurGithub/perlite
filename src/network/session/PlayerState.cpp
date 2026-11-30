@@ -1,4 +1,5 @@
 #include "network/session/SessionInternal.hpp"
+#include "network/session/GameplayRules.hpp"
 
 namespace perlite {
     void Session::SendAttributes() {
@@ -22,13 +23,18 @@ namespace perlite {
         add("minecraft:player.level", 0.0f, 24791.0f, static_cast<float>(xpLevel), 0.0f);
         add("minecraft:player.experience", 0.0f, 1.0f, std::clamp(xpProgress, 0.0f, 1.0f), 0.0f);
         add("minecraft:absorption", 0.0f, 16.0f, std::min(absorption, 16.0f), 0.0f);
-        float speed = 0.1f;
-        if (const int level = EffectLevel(1); level > 0)
-            speed *= 1.0f + 0.2f * static_cast<float>(level);
-        if (const int level = EffectLevel(2); level > 0)
-            speed *= std::max(0.0f, 1.0f - 0.15f * static_cast<float>(level));
+        const float speed = gameplay::MovementSpeed(sprinting, EffectLevel(1), EffectLevel(2));
         add("minecraft:movement", 0.0f, 3.4028235e38f, speed, 0.1f);
         Send(p);
+    }
+
+    void Session::SetSprinting(bool value) {
+        value = value && gameplay::CanSprint(food, gameMode, dead, sneaking, swimming);
+        if (sprinting == value)
+            return;
+        sprinting = value;
+        attributesDirty = true;
+        dataDirty = true;
     }
 
     void Session::SendAbilities() {
@@ -81,6 +87,8 @@ namespace perlite {
         const int old = gameMode;
         gameMode = mode;
         creative = mode == 1;
+        SetSprinting(sprinting);
+        StopBreaking();
         if (state != State::InGame)
             return;
         if (old != mode)

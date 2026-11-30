@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace perlite::bedrock {
@@ -18,6 +19,10 @@ namespace perlite::bedrock {
         // samples: 4x4 columns starting 8 blocks west and north of the chunk and 8 below minY, every 8 blocks.
         static BiomeVolume Resolve(const std::vector<int>& samples, int32_t levelSeed, int chunkX, int chunkZ, int minY, int height);
         int IdAt(int x, int y, int z) const;
+        // Point queries use the very same jittered corners as Resolve, including
+        // at negative coordinates and chunk boundaries.
+        static int ResolvePoint(int32_t levelSeed, int x, int y, int z,
+                                const std::function<int(int, int, int)>& sample);
         // The id when the whole 16-block section holding y has one biome.
         bool UniformAt(int y, int& id) const;
 

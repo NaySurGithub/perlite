@@ -2,7 +2,6 @@
 #include "world/level/levelgen/Generator.hpp"
 #include "world/level/levelgen/vanilla/DensityFunction.hpp"
 #include "world/level/levelgen/vanilla/VanillaAquifer.hpp"
-#include "world/level/levelgen/vanilla/VanillaCarvers.hpp"
 #include "world/level/levelgen/vanilla/VanillaMaterials.hpp"
 #include "world/level/structure/Structures.hpp"
 
@@ -11,7 +10,11 @@
 #include <string>
 #include <vector>
 
+namespace perlite::bedrock { class PerlinSimplex; }
+
 namespace perlite::vanilla {
+
+    class LegacyNetherClimate;
 
     class VanillaDimensionBackend final : public TerrainBackend {
     public:
@@ -68,7 +71,6 @@ namespace perlite::vanilla {
         DfPtr finalDensity, temperature, vegetation, erosion, zero;
         AquiferFunctions aquifers;
         std::unique_ptr<VanillaMaterials> materials;
-        std::unique_ptr<VanillaCarvers> carvers;
         int64_t zoomSeed = 0;
         uint64_t instance = 0;
         int seaLevel = 32;
@@ -79,6 +81,8 @@ namespace perlite::vanilla {
             int biome;
         };
         std::vector<NetherPoint> netherPoints;
+        std::shared_ptr<const LegacyNetherClimate> netherClimate;
+        std::shared_ptr<const bedrock::PerlinSimplex> netherSurfaceAdjustment;
         int endCenter = 0, endHighlands = 0, endMidlands = 0, endIslands = 0, endBarrens = 0;
     };
 }

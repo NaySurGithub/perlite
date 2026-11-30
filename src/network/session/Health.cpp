@@ -93,6 +93,7 @@ namespace perlite {
     void Session::SetFood(int value, float sat) {
         food = std::clamp(value, 0, 20);
         saturation = std::clamp(sat, 0.0f, static_cast<float>(food));
+        SetSprinting(sprinting);
         attributesDirty = true;
     }
 
@@ -258,6 +259,8 @@ namespace perlite {
         server.HookPlayerDeath(*this, cause, source);
         dead = true;
         health = 0;
+        SetSprinting(false);
+        StopBreaking();
         StopUsing();
         SendAttributes();
         // Every viewer, the dying player included, gets the death event: a client in creative or
@@ -474,8 +477,7 @@ namespace perlite {
                 DamageHeld(1);
             else if (n.ends_with("_axe") || n.ends_with("_pickaxe") || n.ends_with("_shovel") || n.ends_with("_hoe"))
                 DamageHeld(2);
-            if (sprinting)
-                sprinting = false;
+            SetSprinting(false);
         }
         Exhaust(0.1f);
     }
@@ -492,6 +494,7 @@ namespace perlite {
                 saturation = std::max(0.0f, saturation - 1.0f);
             else if (difficulty != 0)
                 food = std::max(0, food - 1);
+            SetSprinting(sprinting);
             attributesDirty = true;
         }
         const bool regen = server.RuleValue("naturalregeneration") != 0;

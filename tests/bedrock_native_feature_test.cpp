@@ -2,6 +2,7 @@
 #include "world/level/levelgen/bedrock/BlockTraits.hpp"
 #include "world/level/levelgen/Generator.hpp"
 #include "world/level/block/BlockCatalog.hpp"
+#include "world/level/block/Waterlog.hpp"
 #include "protocol/NbtTree.hpp"
 #include <filesystem>
 #include <fstream>
@@ -9,6 +10,8 @@
 #include <chrono>
 #include <array>
 #include <algorithm>
+#include <tuple>
+#include <cmath>
 
 using namespace perlite;
 using namespace perlite::bedrock;
@@ -19,6 +22,12 @@ nbt::Value Int(int n){auto v=nbt::Value::Make(nbt::Int);v.integer=n;return v;}
 nbt::Value Block(std::string_view name){auto v=nbt::Value::Make(nbt::Compound);v.SetString("name",name);v.Set("states",nbt::Value::Make(nbt::Compound));v.SetInt("version",18168865);return v;}
 int main(int argc,char** argv){
     if(argc!=2)return 1;
+    // Independent BDS 1.26.66.1 query.noise observations, including
+    // positive, negative and non-integer coordinates.
+    for(const auto& [x,z,expected]:std::array<std::tuple<int,int,float>,8>{{
+        {-4,-4,.496898681f},{-3,-4,.629466176f},{-2,-4,.429424584f},{-1,-4,-.215677917f},
+        {0,-4,-.598400354f},{1,-4,-.00000026023568f},{-4,-3,.0600728802f},{0,-3,-.884074569f}
+    }})if(std::abs(FeatureMolangNoise(x*.2f,z*.2f)-expected)>1.e-6f){std::cerr<<"Molang noise mismatch\n";return 20;}
     std::string error;const fs::path data(argv[1]);
     if(!BlockCatalog::Instance().Load((data/"blocks/block_states.json").string(),(data/"blocks/block_destroy.tsv").string(),error)){std::cerr<<error<<'\n';return 1;}
     const auto temp=fs::temp_directory_path()/("perlite-feature-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -38,14 +47,31 @@ int main(int argc,char** argv){
     auto st=nbt::Value::Make(nbt::Compound);st.Set("block_indices",List(nbt::List,{List(nbt::Int,{Int(0),Int(1)}),List(nbt::Int,{Int(-1),Int(-1)})}));st.Set("entities",List(nbt::Compound,{}));
     auto pal=nbt::Value::Make(nbt::Compound),def=nbt::Value::Make(nbt::Compound);def.Set("block_palette",List(nbt::Compound,{Block("minecraft:diamond_block"),Block("minecraft:gold_block")}));def.Set("block_position_data",nbt::Value::Make(nbt::Compound));pal.Set("default",std::move(def));st.Set("palette",std::move(pal));root.Set("structure",std::move(st));
     std::vector<uint8_t> bytes;nbt::Write(root,nbt::Encoding::LittleEndian,bytes);{std::ofstream f(temp/"structures/test/fixture.mcstructure",std::ios::binary);f.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));}
+    WriteFile(temp/"feature_rules/sediment.json",R"({"minecraft:feature_rules":{"description":{"identifier":"test:sediment","places_feature":"minecraft:gravel_feature"},"conditions":{"placement_pass":"surface_pass","minecraft:biome_filter":{"test":"has_biome_tag","value":"test_biome"}},"distribution":{"iterations":1,"x":12,"y":65,"z":3}}})");
+    feature("tree","tree_feature",R"("trunk":{"trunk_height":{"range_min":4,"range_max":5},"trunk_block":"minecraft:oak_log"},"canopy":{"leaf_block":"minecraft:oak_leaves"},"may_grow_on":["minecraft:grass_block"],"may_replace":["minecraft:air","minecraft:oak_leaves"])" );rule("tree","tree",4,12,"64");
+    for(auto [id,name,x]:std::array<std::tuple<const char*,const char*,int>,2>{{{"kelp","kelp_feature",12},{"grass","taller_seagrass_feature",13}}}){
+        WriteFile(temp/(std::string("feature_rules/")+id+".json"),"{\"minecraft:feature_rules\":{\"description\":{\"identifier\":\"test:"+std::string(id)+"\",\"places_feature\":\"minecraft:"+name+"\"},\"conditions\":{\"placement_pass\":\"surface_pass\",\"minecraft:biome_filter\":{\"test\":\"has_biome_tag\",\"value\":\"test_biome\"}},\"distribution\":{\"iterations\":1,\"x\":"+std::to_string(x)+",\"y\":126,\"z\":12}}}");
+    }
     auto pack=Pack::Load(temp.string(),error);if(!pack){std::cerr<<error;return 2;}
-    FeatureDecorator decorator(42,*pack);if(decorator.RuleCount()!=5||decorator.UnsupportedRuleCount()!=1||decorator.NativeTemplateCount()!=1){std::cerr<<"compiled "<<decorator.RuleCount()<<" rejected "<<decorator.UnsupportedRuleCount()<<" templates "<<decorator.NativeTemplateCount()<<'\n';return 3;}
+    FeatureDecorator decorator(42,*pack);if(decorator.RuleCount()!=9||decorator.UnsupportedRuleCount()!=1||decorator.NativeTemplateCount()!=1){std::cerr<<"compiled "<<decorator.RuleCount()<<" rejected "<<decorator.UnsupportedRuleCount()<<" templates "<<decorator.NativeTemplateCount()<<'\n';return 3;}
     auto stone=Blocks::Get().Id("minecraft:stone");std::array<ChunkColumn,kDecorationArea> raw;const ChunkColumn* region[kDecorationArea]{};
     for(size_t i=0;i<raw.size();++i){region[i]=&raw[i];for(int x=0;x<16;++x)for(int z=0;z<16;++z){raw[i].SetBiome(x,z,0,1);raw[i].Set(x,63,z,stone);for(int y=-40;y<=-20;++y)raw[i].Set(x,y,z,stone);}raw[i].Set(2,70,2,stone);raw[i].Set(10,64,9,stone);}
+    // A water-covered dirt floor must receive the native gravel disk, while
+    // stone is preserved. The same rule on dry neighboring chunks is a no-op.
+    auto& center=raw[DecorationSlot(0,0)];const auto dirt=Blocks::Get().Id("minecraft:dirt"),water=Blocks::Get().Id("minecraft:water");
+    for(int x=10;x<=14;++x)for(int z=1;z<=5;++z){center.Set(x,64,z,dirt);center.Set(x,65,z,water);}
+    center.Set(4,63,12,Blocks::Get().Id("minecraft:grass_block"));
+    for(int x=12;x<=13;++x)for(int y=64;y<=72;++y)center.Set(x,y,12,water);
+    if(raw[DecorationSlot(0,0)].DecorationBiomes()!=std::vector<uint8_t>{1})return 10;
     auto out=raw[DecorationSlot(0,0)].Clone();decorator.Decorate({0,0},region,out);const auto& blocks=Blocks::Get();
     auto check=[&](int x,int y,int z,std::string_view n){auto b=out.Get(x,y,z);if(!blocks.NameIs(b,n)){std::cerr<<x<<','<<y<<','<<z<<" expected "<<n<<" got "<<blocks.NameOf(b)<<'\n';return false;}return true;};
     if(!check(2,69,2,"minecraft:pale_hanging_moss")||!check(2,67,2,"minecraft:pale_hanging_moss")||!blocks.Flag(out.Get(2,67,2),"tip")||!check(4,64,4,"minecraft:gold_block")||!check(6,64,6,"minecraft:diamond_block")||!check(7,64,6,"minecraft:gold_block"))return 4;
     if(!check(10,64,10,"minecraft:glow_lichen")||blocks.Int(out.Get(10,64,10),"multi_face_direction_bits")!=16)return 5;
+    if(!check(12,64,3,"minecraft:gravel")||!check(14,64,3,"minecraft:gravel")||!check(12,63,3,"minecraft:stone")||!check(12,65,3,"minecraft:water"))return 11;
+    for(int y=64;y<=67;++y)if(!check(4,y,12,"minecraft:oak_log"))return 12;
+    if(!check(4,63,12,"minecraft:dirt"))return 13;
+    for(int y=64;y<=66;++y)if(!check(12,y,12,"minecraft:kelp")||!waterlog::IsWater(out.GetLiquid(12,y,12)))return 14;
+    if(!check(13,64,12,"minecraft:seagrass")||!waterlog::IsWater(out.GetLiquid(13,64,12)))return 15;
     // Geode originates on the west chunk edge. It must include all materials,
     // expose an interior, and produce buds attached to budding amethyst.
     std::array<int,6> counts{};
@@ -66,5 +92,15 @@ int main(int argc,char** argv){
        blocks.Int(RotateBlock(rail,1),"rail_direction")!=7||RotateBlock(RotateBlock(rail,1),3)!=rail||
        blocks.Int(RotateBlock(lichen,1),"multi_face_direction_bits")!=33||
        !(RotateBlock(blocks.Flooded(lichen),1)&kFloodedBit))return 6;
-    std::cout<<"Native structure palette, heightmap, attachments, ceiling growth, multiface, geode, rotation and unsupported expression rejection passed\n";return 0;
+    ChunkColumn placed;
+    placed.Set(1,64,1,water);
+    waterlog::SetGenerated(placed,1,64,1,stairs);
+    if(!waterlog::IsWater(placed.GetLiquid(1,64,1)))return 16;
+    waterlog::SetGenerated(placed,1,64,1,stone);
+    if(placed.Get(1,64,1)!=stone||placed.GetLiquid(1,64,1)!=0)return 17;
+    waterlog::SetGenerated(placed,1,64,1,stairs,true);
+    if(!waterlog::IsWater(placed.GetLiquid(1,64,1)))return 18;
+    waterlog::SetGenerated(placed,1,64,1,stairs,false);
+    if(placed.GetLiquid(1,64,1)!=0)return 19;
+    std::cout<<"Trees, aquatic plants, structure fluid layers, native structure palette, heightmap, attachments, ceiling growth, multiface, geode, underwater sediment, rotation and unsupported expression rejection passed\n";return 0;
 }

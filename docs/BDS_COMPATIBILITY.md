@@ -165,9 +165,9 @@ Mojang source code or bundled behavior-pack files.
 | --- | ---: | ---: |
 | Previous backend, without decoration | 5,862 / 6,144 | 1,752 / 2,032 |
 | Previous backend, with decoration | 5,682 / 6,144 | 1,572 / 2,032 |
-| Current backend, with decoration | 5,722 / 6,144 | 1,612 / 2,032 |
+| Earlier backend, with decoration | 5,722 / 6,144 | 1,612 / 2,032 |
 
-422 identifiers still differ in the current sample. This single-chunk test includes
+422 identifiers differed in this historical sample. For the newer seed-driven decoration implementation and full-chunk measurements, see [BDS 1.26.66.1 terrain fidelity](verification/terrain-bds-1.26.66.1.md). This single-chunk test includes
 many air cells, ignores block states/liquid layers, and does not establish a global
 parity percentage. Most differences are underground stone variants, ore and gravel.
 The Perlite comparison disables the major structure generator to isolate terrain and

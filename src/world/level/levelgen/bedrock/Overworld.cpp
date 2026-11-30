@@ -23,7 +23,9 @@ namespace perlite::bedrock {
         struct Shard {
             std::mutex mutex;
             std::unordered_map<uint64_t, int16_t> surface;
+            std::unordered_map<uint64_t, std::shared_ptr<const std::array<int16_t,256>>> ground;
             std::unordered_map<uint64_t, std::shared_ptr<const CornerColumns>> corners;
+            std::unordered_map<uint64_t, std::shared_ptr<const std::vector<int>>> biomes;
         };
         std::array<Shard, 16> shards;
         static uint64_t Key(int a, int b) { return (static_cast<uint64_t>(static_cast<uint32_t>(a)) << 32) | static_cast<uint32_t>(b); }
@@ -65,6 +67,7 @@ namespace perlite::bedrock {
             probe.seed = b->seed;
             auto* self = b.get();
             probe.ground = [self](int x, int z) { return self->GroundAt(x,z); };
+            probe.generatedGround = [self](int x, int z) { return self->GeneratedGroundAt(x,z); };
             probe.surface = [self](int x, int z) { return std::max(self->GroundAt(x,z), kSeaLevel + 1); };
             probe.biome = [self](int x, int y, int z) { return TableIndexOf(self->BiomeAt(x,y,z)); };
             b->structures = std::make_unique<structure::StructureGenerator>(std::move(store), std::move(probe));
@@ -93,6 +96,32 @@ namespace perlite::bedrock {
         return y == kSurfaceNotFound ? kSeaLevel : std::clamp(y + 1, kMinY + 1, kMinY + kHeight - 1);
     }
 
+    int OverworldBackend::GeneratedGroundAt(int x, int z) const {
+        const int cx = x >> 4, cz = z >> 4;
+        const uint64_t key = Caches::Key(cx, cz);
+        auto& shard = caches->For(key);
+        const size_t index = static_cast<size_t>((z & 15) * 16 + (x & 15));
+        {
+            std::lock_guard lock(shard.mutex);
+            if (const auto it = shard.ground.find(key); it != shard.ground.end()) return (*it->second)[index];
+        }
+        const ProtoChunk chunk = Build(cx, cz);
+        const auto& blocks = GenBlocks::Get();
+        auto heights = std::make_shared<std::array<int16_t,256>>();
+        for (int lz = 0; lz < 16; ++lz) for (int lx = 0; lx < 16; ++lx) {
+            int y = chunk.minY + chunk.height - 1;
+            while (y >= chunk.minY) {
+                const auto id = chunk.Get(lx, y, lz);
+                if (id != blocks.air && id != blocks.water && id != blocks.lava) break;
+                --y;
+            }
+            (*heights)[lz * 16 + lx] = static_cast<int16_t>(y + 1);
+        }
+        std::lock_guard lock(shard.mutex);
+        if (shard.ground.size() >= 256) shard.ground.clear();
+        return (*shard.ground.emplace(key, std::move(heights)).first->second)[index];
+    }
+
     std::shared_ptr<const CornerColumns> OverworldBackend::Corners(int cx, int cz) const {
         const uint64_t key = Caches::Key(cx, cz);
         auto& shard = caches->For(key);
@@ -108,31 +137,46 @@ namespace perlite::bedrock {
         return shard.corners.emplace(key, std::move(made)).first->second;
     }
 
+    std::shared_ptr<const std::vector<int>> OverworldBackend::BiomeColumn(int x, int z) const {
+        const auto key = Caches::Key(x, z);
+        auto& shard = caches->For(key);
+        {
+            std::lock_guard lock(shard.mutex);
+            if (const auto it = shard.biomes.find(key); it != shard.biomes.end()) return it->second;
+        }
+        const auto def = terrain->Definition();
+        const int levels = SampleLevels(def.height), originY = def.minY - kSampleSpacing;
+        const auto& tree = BiomeTree::Overworld();
+        const auto column = terrain->Column(x, z);
+        auto made = std::make_shared<std::vector<int>>(static_cast<size_t>(levels));
+        BiomeTree::Nearest previous{};
+        for (int i = 0; i < levels; ++i) {
+            previous = tree.Find(column.Point(originY + i * kSampleSpacing), i ? &previous : nullptr);
+            (*made)[static_cast<size_t>(i)] = tree.BiomeId(previous);
+        }
+        std::lock_guard lock(shard.mutex);
+        if (shard.biomes.size() >= 1024) shard.biomes.clear();
+        return shard.biomes.emplace(key, std::move(made)).first->second;
+    }
+
     std::vector<int> OverworldBackend::BiomeSamples(int cx, int cz) const {
-        const DimensionDefinition def = terrain->Definition();
-        const int levels = SampleLevels(def.height);
-        const int originY = def.minY - kSampleSpacing;
+        const int levels = SampleLevels(terrain->Definition().height);
         std::vector<int> samples(static_cast<size_t>(kSampleColumns * kSampleColumns * levels));
-        const BiomeTree& tree = BiomeTree::Overworld();
-        for (int xi = 0; xi < kSampleColumns; xi++)
-            for (int zi = 0; zi < kSampleColumns; zi++) {
-                const int x = (cx << 4) - 8 + xi * 8, z = (cz << 4) - 8 + zi * 8;
-                const ClimateColumn column = terrain->Column(x, z);
-                BiomeTree::Nearest previous;
-                bool have = false;
-                for (int yi = 0; yi < levels; yi++) {
-                    const auto n = tree.Find(column.Point(originY + yi * kSampleSpacing), have ? &previous : nullptr);
-                    samples[static_cast<size_t>(SampleIndex(xi, zi, yi, levels))] = tree.BiomeId(n);
-                    previous = n;
-                    have = true;
-                }
+        for (int xi = 0; xi < kSampleColumns; ++xi)
+            for (int zi = 0; zi < kSampleColumns; ++zi) {
+                auto column = BiomeColumn(cx * 16 - 8 + xi * 8, cz * 16 - 8 + zi * 8);
+                std::copy(column->begin(), column->end(), samples.begin() + SampleIndex(xi, zi, 0, levels));
             }
         return samples;
     }
 
     int OverworldBackend::BiomeAt(int x, int y, int z) const {
-        const BiomeTree& tree = BiomeTree::Overworld();
-        return tree.BiomeId(tree.Find(terrain->Column(x, z).Point(y), nullptr));
+        const auto def = terrain->Definition();
+        return BiomeVolume::ResolvePoint(LevelSeed32(seed), x, std::clamp(y, def.minY, def.Top() - 1), z,
+            [&](int sx, int sy, int sz) {
+                auto column = BiomeColumn(sx, sz);
+                return (*column)[static_cast<size_t>((sy - def.minY + kSampleSpacing) / kSampleSpacing)];
+            });
     }
 
     ProtoChunk OverworldBackend::Build(int cx, int cz, BiomeVolume* biomesOut) const {
@@ -191,17 +235,21 @@ namespace perlite::bedrock {
                 else
                     col.SetSection(section, cells.data());
             }
-            constexpr int layers = ChunkColumn::kQuartLayers;
-            std::vector<uint8_t> table(static_cast<size_t>(16 * layers)), net(static_cast<size_t>(16 * layers));
-            for (int qy = 0; qy < layers; qy++)
-                for (int qz = 0; qz < 4; qz++)
-                    for (int qx = 0; qx < 4; qx++) {
-                        const int id = volume.IdAt(qx * 4 + 2, kMinY + qy * 4 + 2, qz * 4 + 2);
-                        const size_t index = static_cast<size_t>(ChunkColumn::QuartIndex(qx, qy, qz));
-                        table[index] = TableIndexOf(id);
-                        net[index] = static_cast<uint8_t>(id);
-                    }
-            col.SetQuartBiomes(table.data(), net.data());
+            std::array<uint8_t, kCells> biomeIds{};
+            for (int s = 0; s < chunk.height / 16; ++s) {
+                const int y0 = chunk.minY + s * 16;
+                const int section = (y0 - kMinY) / 16;
+                int uniformId = 0;
+                if (volume.UniformAt(y0, uniformId)) {
+                    col.FillBlockBiomes(section, static_cast<uint8_t>(uniformId));
+                    continue;
+                }
+                for (int x = 0; x < 16; ++x)
+                    for (int z = 0; z < 16; ++z)
+                        for (int y = 0; y < 16; ++y)
+                            biomeIds[CellIndex(x, y, z)] = static_cast<uint8_t>(volume.IdAt(x, y0 + y, z));
+                col.SetBlockBiomes(section, biomeIds.data());
+            }
             for (int x = 0; x < 16; x++)
                 for (int z = 0; z < 16; z++) {
                     const int top = std::max<int>(chunk.tops[static_cast<size_t>((z << 4) | x)], kSeaLevel);

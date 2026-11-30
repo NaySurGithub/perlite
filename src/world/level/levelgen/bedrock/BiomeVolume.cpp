@@ -46,6 +46,21 @@ namespace perlite::bedrock {
         }
     }
 
+    int BiomeVolume::ResolvePoint(int32_t levelSeed, int x, int y, int z,
+                                  const std::function<int(int, int, int)>& sample) {
+        const int ox = (x >> 3) * 8, oy = (y >> 3) * 8, oz = (z >> 3) * 8;
+        Cell c{};
+        for (int i = 0; i < 8; ++i) {
+            const int sx = ox + kSteps[i][0] * 8, sy = oy + kSteps[i][1] * 8, sz = oz + kSteps[i][2] * 8;
+            c.corners[i] = sample(sx, sy, sz);
+        }
+        if (std::all_of(c.corners, c.corners + 8, [&](int v) { return v == c.corners[0]; }))
+            return c.corners[0];
+        for (int i = 0; i < 8; ++i)
+            c.jitters[i] = Jitter(levelSeed, ox + kSteps[i][0] * 8, oy + kSteps[i][1] * 8, oz + kSteps[i][2] * 8);
+        return Nearest(c, (x - ox) * .125f, (y - oy) * .125f, (z - oz) * .125f);
+    }
+
     BiomeVolume BiomeVolume::Resolve(const std::vector<int>& samples, int32_t levelSeed, int chunkX, int chunkZ, int minY, int height) {
         const int levels = SampleLevels(height);
         const int ox = (chunkX << 4) - 8, oy = minY - 8, oz = (chunkZ << 4) - 8;

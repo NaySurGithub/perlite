@@ -184,7 +184,8 @@ namespace perlite::vanilla {
         }
         if (v.IsString()) {
             json::Value file;
-            if (json::Parse(pack->Read("worldgen/material_rule/" + Strip(v.text) + ".json"), file))
+            if (!(externalBedrockLayers && (Strip(v.text) == "bedrock_floor" || Strip(v.text) == "bedrock_roof")) &&
+                json::Parse(pack->Read("worldgen/material_rule/" + Strip(v.text) + ".json"), file))
                 return RuleFrom(file, depth + 1);
             rules.push_back(r);
             return static_cast<int>(rules.size()) - 1;
@@ -239,6 +240,7 @@ namespace perlite::vanilla {
         m->seaLevel = o.seaLevel;
         m->genMinY = o.minY;
         m->genMaxY = o.minY + o.height - 1;
+        m->externalBedrockLayers = o.externalBedrockLayers;
         m->root = m->RuleFrom(top, 0);
         m->preliminary = o.preliminary;
         m->surfaceNoise = graph.Noise("minecraft:surface");

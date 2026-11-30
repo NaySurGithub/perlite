@@ -104,7 +104,7 @@ namespace perlite {
                 indices.fill(0);
                 return true;
             }
-            if (bits > 16)
+            if (bits != 1 && bits != 2 && bits != 3 && bits != 4 && bits != 5 && bits != 6 && bits != 8 && bits != 16)
                 return false;
             const int perWord = 32 / bits;
             const int words = (kCells + perWord - 1) / perWord;
@@ -329,24 +329,34 @@ namespace perlite {
             if (at >= d.size())
                 return false;
             layers = static_cast<uint8_t>(d[at++]);
-            if (format == 9)
-                at++;
+            if (format == 9) {
+                if (at >= d.size()) return false;
+                ++at;
+            }
         } else if (format != 1) {
             return false;
         }
-        if (layers < 1)
-            return false;
+        if (layers == 0) {
+            uniform = BlockRegistry::kAir;
+            isUniform = true;
+            return at == d.size();
+        }
+        if (layers > 2) return false;
         // One paletted storage; a single-entry palette leaves the cells untouched.
         const auto storage = [&](uint16_t* out, uint16_t& single, bool& isSingle) {
             std::array<uint16_t, kCells> indices{};
             int bits = 0;
             if (!ReadIndices(d, at, indices, bits))
                 return false;
-            if (at + 4 > d.size())
-                return false;
-            const uint32_t count = GetLe32(d, at);
-            at += 4;
-            if (count == 0 || count > kCells)
+            // Persistent singleton palettes can omit the length, as BDS does;
+            // older Perlite saves wrote a LE32 length of one even at zero bits.
+            uint32_t count = 1;
+            if (bits != 0 || (at + 4 <= d.size() && GetLe32(d, at) == 1)) {
+                if (at + 4 > d.size()) return false;
+                count = GetLe32(d, at);
+                at += 4;
+            }
+            if (count == 0 || count > kCells || (bits == 0 && count != 1))
                 return false;
             std::vector<uint16_t> palette;
             palette.reserve(count);
@@ -356,9 +366,11 @@ namespace perlite {
                 const std::span<const uint8_t> rest(reinterpret_cast<const uint8_t*>(d.data()) + at, d.size() - at);
                 if (!nbt::Read(rest, nbt::Encoding::LittleEndian, entry, nullptr, &used))
                     return false;
+                if (used == 0 || entry.type != nbt::Compound || entry.String("name").empty()) return false;
                 at += used;
                 palette.push_back(BlockFromPalette(entry));
             }
+            if (std::any_of(indices.begin(), indices.end(), [&](uint16_t idx) { return idx >= palette.size(); })) return false;
             if (palette.size() == 1) {
                 isSingle = true;
                 single = palette[0];
@@ -367,22 +379,20 @@ namespace perlite {
             isSingle = false;
             for (int i = 0; i < kCells; i++) {
                 const uint16_t idx = indices[static_cast<size_t>(i)];
-                out[i] = idx < palette.size() ? palette[idx] : BlockRegistry::kAir;
+                if (out) out[i] = palette[idx];
             }
             return true;
         };
         if (!storage(cells, uniform, isUniform))
             return false;
-        if (layers >= 2 && liquid && hasLiquid) {
+        if (layers == 2) {
             uint16_t single = 0;
             bool isSingle = false;
-            if (storage(liquid, single, isSingle)) {
-                if (isSingle)
-                    std::fill(liquid, liquid + kCells, single);
-                *hasLiquid = !isSingle || single != BlockRegistry::kAir;
-            }
+            if (!storage(liquid, single, isSingle)) return false;
+            if (isSingle && liquid) std::fill(liquid, liquid + kCells, single);
+            if (hasLiquid) *hasLiquid = !isSingle || single != BlockRegistry::kAir;
         }
-        return true;
+        return at == d.size();
     }
 
     bool WorldStorage::LoadChunk(int dimension, ChunkPos pos, ChunkColumn& out) {
@@ -410,13 +420,16 @@ namespace perlite {
             key.push_back(static_cast<char>(static_cast<int8_t>(yIndex)));
             if (!db.Get(key, value)) {
                 out.FillSection(section, BlockRegistry::kAir);
+                out.SetLiquidSection(section, nullptr);
                 continue;
             }
             uint16_t uniform = 0;
             bool isUniform = false;
             bool hasLiquid = false;
             if (!DecodeSubChunk(value, cells.data(), uniform, isUniform, liquidCells.data(), &hasLiquid)) {
+                LogWarn("Invalid subchunk storage in chunk " + std::to_string(pos.x) + "," + std::to_string(pos.z) + " section " + std::to_string(yIndex));
                 out.FillSection(section, BlockRegistry::kAir);
+                out.SetLiquidSection(section, nullptr);
                 continue;
             }
             out.SetLiquidSection(section, hasLiquid ? liquidCells.data() : nullptr);
@@ -425,76 +438,64 @@ namespace perlite {
             else
                 out.SetSection(section, cells.data());
         }
-        if (db.Get(ChunkKey(dimension, pos, kTagData3D), value) && value.size() > 512) {
-            size_t at = 512;
-            std::array<uint16_t, kCells> indices{};
-            std::vector<uint32_t> ids;
-            int bits = 0;
-            std::vector<uint8_t> table(static_cast<size_t>(16 * ChunkColumn::kQuartLayers), vanilla::TableBiome(1));
-            std::vector<uint8_t> network(table.size(), 1);
-            bool any = false;
-            for (int s = 0; s < range.SectionCount() && at < value.size(); s++) {
-                if (static_cast<uint8_t>(value[at]) == 0xFF) {
-                    at++;
-                    if (ids.empty())
-                        continue; // nothing below to repeat
-                } else {
-                    if (!ReadIndices(value, at, indices, bits) || (bits != 0 && at + 4 > value.size()))
-                        break;
-                    const uint32_t n = bits == 0 ? 1 : GetLe32(value, at);
-                    if (bits != 0)
-                        at += 4;
-                    ids.clear();
-                    for (uint32_t i = 0; i < n && at + 4 <= value.size(); i++, at += 4)
-                        ids.push_back(GetLe32(value, at));
-                    if (ids.empty())
-                        break;
-                }
-                const int section = range.FirstSection() + s;
-                for (int qx = 0; qx < 4; qx++)
-                    for (int qz = 0; qz < 4; qz++)
-                        for (int qy = 0; qy < 4; qy++) {
-                            const uint16_t idx = indices[static_cast<size_t>(CellIndex(qx * 4, qy * 4, qz * 4))];
-                            const uint8_t id = static_cast<uint8_t>(std::min<uint32_t>(idx < ids.size() ? ids[idx] : ids[0], 255));
-                            const size_t q = static_cast<size_t>(ChunkColumn::QuartIndex(qx, section * 4 + qy, qz));
-                            network[q] = id;
-                            table[q] = vanilla::TableBiome(id);
-                        }
-                any = true;
-            }
-            if (any) {
-                out.SetQuartBiomes(table.data(), network.data());
-                // The flat biome map, as the generator keeps it: the biome at sea level.
-                const int seaQuart = (std::clamp(64, range.minY, range.MaxY()) - kMinY) >> 2;
-                for (int x = 0; x < 16; x++)
-                    for (int z = 0; z < 16; z++) {
-                        const size_t q = static_cast<size_t>(ChunkColumn::QuartIndex(x >> 2, seaQuart, z >> 2));
-                        out.SetBiome(x, z, table[q], network[q]);
-                    }
-            }
-        }
+        if (db.Get(ChunkKey(dimension, pos, kTagData3D), value) &&
+            !DecodeBiomeData(value, dimension, out))
+            LogWarn("Invalid Data3D biome storage in chunk " + std::to_string(pos.x) + "," + std::to_string(pos.z));
         return true;
     }
 
-    void WorldStorage::SaveChunk(int dimension, ChunkPos pos, const ChunkColumn& column) {
-        if (!db.IsOpen())
-            return;
-        db.Put(ChunkKey(dimension, pos, kTagVersion), std::string(1, static_cast<char>(kChunkVersion)));
+    bool WorldStorage::DecodeBiomeData(std::string_view value, int dimension, ChunkColumn& out) {
+        // The 512-byte heightmap is followed by one paletted biome storage per subchunk.
+        // BDS uses 0xFF to repeat the previous section and can mark storage headers as
+        // runtime palettes (low bit 1). Preserve every cell; do not coarsen to quarts.
+        if (value.size() <= 512) return false;
         const DimensionRange range = RangeOf(dimension);
-        std::string encoded;
-        for (int s = 0; s < range.SectionCount(); s++) {
-            const int section = range.FirstSection() + s;
-            const int yIndex = (range.minY >> 4) + s;
-            std::string key = ChunkKey(dimension, pos, kTagSubChunk);
-            key.push_back(static_cast<char>(static_cast<int8_t>(yIndex)));
-            if (column.IsUniform(section) && column.SectionAt(section).uniform == BlockRegistry::kAir &&
-                !column.HasLiquid(section)) {
-                db.Delete(key);
+        size_t at = 512;
+        std::array<uint16_t, kCells> indices{};
+        std::array<uint8_t, kCells> decoded{};
+        std::vector<std::array<uint8_t, kCells>> sections;
+        sections.reserve(range.SectionCount());
+        for (int s = 0; s < range.SectionCount(); ++s) {
+            if (at >= value.size()) return false;
+            if (static_cast<uint8_t>(value[at]) == 0xFF) {
+                if (sections.empty()) return false;
+                ++at;
+                sections.push_back(sections.back());
                 continue;
             }
-            EncodeSubChunk(column, section, yIndex, encoded);
-            db.Put(key, encoded);
+            int bits = 0;
+            if (!ReadIndices(value, at, indices, bits)) return false;
+            if (at + 4 > value.size()) return false;
+            const uint32_t n = bits == 0 ? 1 : GetLe32(value, at);
+            if (bits != 0) at += 4;
+            if (n == 0 || n > 256 || n > (value.size() - at) / 4) return false;
+            std::array<uint8_t, 256> ids{};
+            for (uint32_t i = 0; i < n; ++i, at += 4) {
+                const auto id = GetLe32(value, at);
+                if (id > 255) return false;
+                ids[i] = static_cast<uint8_t>(id);
+            }
+            for (int i = 0; i < kCells; ++i) {
+                if (indices[i] >= n) return false;
+                decoded[i] = ids[indices[i]];
+            }
+            sections.push_back(decoded);
         }
+        // Apply only after validating the complete range, so truncated/corrupt records
+        // cannot partially replace a valid biome map.
+        for (int s = 0; s < range.SectionCount(); ++s)
+            out.SetBlockBiomes(range.FirstSection() + s, sections[s].data());
+        for (int x = 0; x < 16; ++x)
+            for (int z = 0; z < 16; ++z) {
+                const int y = std::clamp(64, range.minY, range.MaxY());
+                const auto id = out.BlockNetBiome(x, y, z);
+                out.SetBiome(x, z, vanilla::TableBiome(id), id);
+            }
+        return true;
+    }
+
+    std::string WorldStorage::EncodeBiomeData(int dimension, const ChunkColumn& column) {
+        const DimensionRange range = RangeOf(dimension);
         std::string data3d;
         for (int x = 0; x < 16; x++)
             for (int z = 0; z < 16; z++) {
@@ -508,7 +509,7 @@ namespace perlite {
                 data3d.push_back(static_cast<char>(h));
                 data3d.push_back(static_cast<char>(h >> 8));
             }
-        // Biomes: one paletted storage per section in 3D (a quart, 4 x 4 x 4 blocks, has one biome);
+        // Bedrock stores 4096 biome indices in each section, not a 4^3 quart grid;
         // 0xFF repeats the section below.
         std::string previous;
         for (int s = 0; s < range.SectionCount(); s++) {
@@ -518,7 +519,7 @@ namespace perlite {
             for (int x = 0; x < 16; x++)
                 for (int z = 0; z < 16; z++)
                     for (int y = 0; y < 16; y++) {
-                        const uint32_t id = column.QuartNet(x >> 2, section * 4 + (y >> 2), z >> 2);
+                        const uint32_t id = column.BlockNetBiome(x, kMinY + section * 16 + y, z);
                         auto it = std::find(biomePalette.begin(), biomePalette.end(), id);
                         if (it == biomePalette.end()) {
                             biomePalette.push_back(id);
@@ -541,7 +542,29 @@ namespace perlite {
                 previous = std::move(storage);
             }
         }
-        db.Put(ChunkKey(dimension, pos, kTagData3D), data3d);
+        return data3d;
+    }
+
+    void WorldStorage::SaveChunk(int dimension, ChunkPos pos, const ChunkColumn& column) {
+        if (!db.IsOpen())
+            return;
+        db.Put(ChunkKey(dimension, pos, kTagVersion), std::string(1, static_cast<char>(kChunkVersion)));
+        const DimensionRange range = RangeOf(dimension);
+        std::string encoded;
+        for (int s = 0; s < range.SectionCount(); s++) {
+            const int section = range.FirstSection() + s;
+            const int yIndex = (range.minY >> 4) + s;
+            std::string key = ChunkKey(dimension, pos, kTagSubChunk);
+            key.push_back(static_cast<char>(static_cast<int8_t>(yIndex)));
+            if (column.IsUniform(section) && column.SectionAt(section).uniform == BlockRegistry::kAir &&
+                !column.HasLiquid(section)) {
+                db.Delete(key);
+                continue;
+            }
+            EncodeSubChunk(column, section, yIndex, encoded);
+            db.Put(key, encoded);
+        }
+        db.Put(ChunkKey(dimension, pos, kTagData3D), EncodeBiomeData(dimension, column));
         std::string finalized;
         PutLe32(finalized, 2);
         db.Put(ChunkKey(dimension, pos, kTagFinalized), finalized);

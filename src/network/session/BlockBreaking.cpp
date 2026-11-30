@@ -106,18 +106,22 @@ namespace perlite {
     }
 
     void Session::StartBreaking(int x, int y, int z, int) {
-        if (breaking.active && breaking.x == x && breaking.y == y && breaking.z == z)
+        if (dead || isVisitor || gameMode == 2 || gameMode == 6 || awaitingDimensionAck || !InReach(x, y, z)) {
+            StopBreaking();
+            return;
+        }
+        const uint16_t id = server.BlockAt(dimension, x, y, z);
+        if (breaking.active && breaking.x == x && breaking.y == y && breaking.z == z && breaking.block == id)
             return;
         StopBreaking();
-        if (!InReach(x, y, z))
-            return;
-        const std::string block = BlockNameAt(x + 0.5, y + 0.5, z + 0.5);
-        if (block.empty() || block == "minecraft:air")
+        const std::string block = BlockRegistry::Instance().Name(id);
+        if (id == BlockRegistry::kAir || block == "minecraft:water" || block == "minecraft:flowing_water" ||
+            block == "minecraft:lava" || block == "minecraft:flowing_lava")
             return;
         const double speed = BreakProgressPerTick(block);
         if (speed <= 0.0)
             return;
-        breaking = {true, x, y, z, speed, 0.0};
+        breaking = {true, x, y, z, speed, 0.0, 0, id};
         BroadcastBreakEvent(static_cast<int>(proto::LevelEventPacketEvent::BlockStartBreak), x, y, z,
                             static_cast<int>(std::clamp(65535.0 * speed, 0.0, 65535.0)));
     }
@@ -149,11 +153,19 @@ namespace perlite {
                             breaking.z, 0);
     }
 
+    void Session::FinishBreaking(int x, int y, int z) {
+        lastActive = std::chrono::steady_clock::now();
+        StopBreaking();
+        if (!server.PlayerBreak(*this, x, y, z))
+            SendInventory();
+    }
+
     void Session::BreakingTick() {
         if (!breaking.active)
             return;
-        const std::string block = BlockNameAt(breaking.x + 0.5, breaking.y + 0.5, breaking.z + 0.5);
-        if (block.empty() || block == "minecraft:air" || !InReach(breaking.x, breaking.y, breaking.z)) {
+        const uint16_t id = server.BlockAt(dimension, breaking.x, breaking.y, breaking.z);
+        const std::string block = BlockRegistry::Instance().Name(id);
+        if (id != breaking.block || id == BlockRegistry::kAir || !InReach(breaking.x, breaking.y, breaking.z)) {
             StopBreaking();
             return;
         }
@@ -167,14 +179,24 @@ namespace perlite {
             BroadcastBreakEvent(static_cast<int>(proto::LevelEventPacketEvent::BlockBreakSpeed), breaking.x,
                                 breaking.y, breaking.z, static_cast<int>(std::clamp(65535.0 * speed, 0.0, 65535.0)));
         }
-        breaking.progress += breaking.speed;
+        // StartGame currently advertises client-authoritative breaking. This progress
+        // is for the crack animation; the client's explicit break transaction commits.
+        breaking.progress = std::min(1.0, breaking.progress + breaking.speed);
     }
 
     void Session::HandleBlockActions(const proto::PlayerAuthInputPacket& in) {
-        if (isVisitor || gameMode == 6 || dead) {
+        if (isVisitor || gameMode == 2 || gameMode == 6 || dead || awaitingDimensionAck) {
             StopBreaking();
             return;
         }
+        // Prefer the packed item-use transaction if both representations describe
+        // the same break. This also preserves the transaction's selected hotbar slot.
+        const auto hasBreakTransaction = [&](const auto& at) {
+            if (!in.transaction || in.transaction->data.actionType != proto::TransactionUseItemActionType::BreakBlock)
+                return false;
+            const auto& target = in.transaction->data.blockPosition;
+            return target.x == at.x && target.y == at.y && target.z == at.z;
+        };
         if (in.blockAction)
             for (const auto& action : *in.blockAction) {
                 const auto& at = action.position;
@@ -182,8 +204,8 @@ namespace perlite {
                 case proto::Action::StartBreak:
                     lastActive = std::chrono::steady_clock::now();
                     if (creative) {
-                        StopBreaking();
-                        server.PlayerBreak(*this, at.x, at.y, at.z);
+                        if (!hasBreakTransaction(at))
+                            FinishBreaking(at.x, at.y, at.z);
                     } else {
                         StartBreaking(at.x, at.y, at.z, action.face);
                     }
@@ -195,7 +217,7 @@ namespace perlite {
                         break;
                     if (!breaking.active || breaking.x != at.x || breaking.y != at.y || breaking.z != at.z)
                         StartBreaking(at.x, at.y, at.z, action.face);
-                    if (breaking.active)
+                    if (breaking.active && breaking.x == at.x && breaking.y == at.y && breaking.z == at.z)
                         PunchBlock(at.x, at.y, at.z, action.face);
                     break;
                 case proto::Action::ContinueBreak:
@@ -203,20 +225,20 @@ namespace perlite {
                     if (!creative && (!breaking.active || breaking.x != at.x || breaking.y != at.y ||
                                       breaking.z != at.z))
                         StartBreaking(at.x, at.y, at.z, action.face);
-                    if (!creative && breaking.active)
+                    if (!creative && breaking.active && breaking.x == at.x && breaking.y == at.y && breaking.z == at.z)
                         PunchBlock(at.x, at.y, at.z, action.face);
                     break;
                 case proto::Action::AbortBreak:
+                case proto::Action::StopBreak:
                     StopBreaking();
                     break;
-                case proto::Action::StopBreak:
-                    break;
                 case proto::Action::PredictBreak:
+                    if (!hasBreakTransaction(at))
+                        FinishBreaking(at.x, at.y, at.z);
+                    break;
                 case proto::Action::CreativePlayerDestroyBlock:
-                    lastActive = std::chrono::steady_clock::now();
-                    if (breaking.active && breaking.x == at.x && breaking.y == at.y && breaking.z == at.z)
-                        StopBreaking();
-                    server.PlayerBreak(*this, at.x, at.y, at.z);
+                    if (creative && !hasBreakTransaction(at))
+                        FinishBreaking(at.x, at.y, at.z);
                     break;
                 default:
                     break;

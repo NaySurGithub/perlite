@@ -48,6 +48,8 @@ namespace perlite::structure {
         std::vector<Jigsaw> jigsaws; // in block order
         std::vector<DataMarker> markers;
         std::vector<TemplateEntity> entities;
+        // Procedural pieces can specify the columns propped down into terrain.
+        std::vector<std::pair<int16_t,int16_t>> supportColumns;
         std::vector<bool> isAir, isJigsaw, isStructureBlock; // per palette entry
 
         // The palette as Bedrock blocks, for each quarter turn.

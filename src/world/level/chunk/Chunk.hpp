@@ -80,12 +80,17 @@ namespace perlite {
         }
         static constexpr int kQuartLayers = kHeight / 4;
         static constexpr int QuartIndex(int qx, int qy, int qz) { return (qy * 4 + qz) * 4 + qx; }
-        bool HasQuartBiomes() const { return hasQuartBiomes; }
-        uint8_t QuartBiome(int qx, int qy, int qz) const {
-            return hasQuartBiomes ? quartBiomes[static_cast<size_t>(QuartIndex(qx, qy, qz))]
-                                  : genBiomes[static_cast<size_t>((qx * 4 + 1) * 16 + qz * 4 + 1)];
-        }
+        bool HasQuartBiomes() const { return hasQuartBiomes || hasBlockBiomes; }
+        // Bedrock stores biomes per block. Preserve mixed 16^3 sections rather than
+        // downsampling them to Java-style quart cells; uniform sections cost one byte.
+        uint8_t BlockNetBiome(int x, int y, int z) const;
+        std::vector<uint8_t> DecorationBiomes() const;
+        void SetBlockBiomes(int section, const uint8_t* networkIds);
+        void FillBlockBiomes(int section, uint8_t networkId);
+        uint8_t QuartBiome(int qx, int qy, int qz) const;
         uint8_t QuartNet(int qx, int qy, int qz) const {
+            if (blockBiomes[static_cast<size_t>(qy / 4)].present)
+                return BlockNetBiome(qx * 4 + 2, kMinY + qy * 4 + 2, qz * 4 + 2);
             return hasQuartBiomes ? quartNet[static_cast<size_t>(QuartIndex(qx, qy, qz))]
                                   : netBiomes[static_cast<size_t>((qx * 4 + 1) * 16 + qz * 4 + 1)];
         }
@@ -93,6 +98,8 @@ namespace perlite {
             std::copy_n(tableIndices, quartBiomes.size(), quartBiomes.begin());
             std::copy_n(networkIds, quartNet.size(), quartNet.begin());
             hasQuartBiomes = true;
+            hasBlockBiomes = false;
+            for (auto& section : blockBiomes) section = {};
         }
         ChunkColumn Clone() const;
 
@@ -118,6 +125,13 @@ namespace perlite {
         std::array<uint8_t, 4 * 4 * kHeight / 4> quartBiomes{};
         std::array<uint8_t, 4 * 4 * kHeight / 4> quartNet{};
         bool hasQuartBiomes = false;
+        struct BiomeSection {
+            bool present = false;
+            uint8_t uniform = kDefaultBiome;
+            std::unique_ptr<std::array<uint8_t, kCells>> cells;
+        };
+        std::array<BiomeSection, kSections> blockBiomes;
+        bool hasBlockBiomes = false;
         std::array<uint8_t, 256> netBiomes = [] {
             std::array<uint8_t, 256> a{};
             a.fill(kDefaultBiome);

@@ -1,12 +1,14 @@
 // The End's generated features: the obsidian pillars of the dragon fight, chorus plants and the small
-// floating islands. Positions and sizes follow the Java Edition algorithms the terrain is ported
-// from, seeded the same way.
+// floating islands. The central pillar order and coordinates follow the observed Bedrock RNG;
+// outer-island and chorus origins use the native chunk decoration stream.
 #include "world/level/end/EndGen.hpp"
 
 #include "world/level/block/BlockCatalog.hpp"
 #include "world/level/block/Blocks.hpp"
 #include "world/level/levelgen/Generator.hpp"
 #include "world/level/levelgen/vanilla/JavaRandom.hpp"
+#include "world/level/levelgen/vanilla/NetherGen.hpp"
+#include "world/level/levelgen/bedrock/Random.hpp"
 
 #include <cmath>
 #include <map>
@@ -33,22 +35,16 @@ namespace perlite::theend {
 
         int Floor(double v) { return static_cast<int>(std::floor(v)); }
 
-        // The decoration seed of a chunk, as Java's WorldgenRandom.setDecorationSeed.
-        int64_t DecorationSeed(int64_t seed, int minX, int minZ) {
-            WorldRandom r = WorldRandom::Legacy(seed);
-            const int64_t a = static_cast<int64_t>(r.NextLong() | 1), b = static_cast<int64_t>(r.NextLong() | 1);
-            return static_cast<int64_t>((static_cast<uint64_t>(static_cast<int64_t>(minX)) * static_cast<uint64_t>(a) +
-                                         static_cast<uint64_t>(static_cast<int64_t>(minZ)) * static_cast<uint64_t>(b)) ^
-                                        static_cast<uint64_t>(seed));
-        }
-
         // Block reads and writes for one chunk being decorated: reads see the chunk itself as it is
         // being written and the undecorated neighbours; writes land only inside the chunk.
         struct View {
             int chunkX, chunkZ;
             const ChunkColumn* const* region;
             ChunkColumn& out;
+            std::map<std::array<int,3>,uint16_t> overlay;
             uint16_t Get(int x, int y, int z) const {
+                if (y < 0 || y >= 256) return 0;
+                if (auto it = overlay.find({x,y,z}); it != overlay.end()) return it->second;
                 const int dx = (x >> 4) - chunkX, dz = (z >> 4) - chunkZ;
                 if (dx == 0 && dz == 0)
                     return out.Get(x & 15, y, z & 15);
@@ -58,8 +54,11 @@ namespace perlite::theend {
                 return c ? c->Get(x & 15, y, z & 15) : 0;
             }
             void Set(int x, int y, int z, uint16_t block) {
-                if ((x >> 4) == chunkX && (z >> 4) == chunkZ && y >= 0 && y < 256)
+                if (y < 0 || y >= 256) return;
+                if ((x >> 4) == chunkX && (z >> 4) == chunkZ)
                     out.Set(x & 15, y, z & 15, block);
+                else if (std::abs((x>>4)-chunkX)<=kDecorationReach && std::abs((z>>4)-chunkZ)<=kDecorationReach)
+                    overlay[{x,y,z}] = block;
             }
             bool Empty(int x, int y, int z) const { return Get(x, y, z) == BlockRegistry::kAir; }
             // The highest non-air block + 1 (the motion-blocking heightmap of the end's terrain).
@@ -68,11 +67,6 @@ namespace perlite::theend {
                     if (Get(x, y, z) != BlockRegistry::kAir)
                         return y + 1;
                 return 0;
-            }
-            int BiomeAt(int x, int z) const {
-                const int dx = (x >> 4) - chunkX, dz = (z >> 4) - chunkZ;
-                const ChunkColumn* c = dx == 0 && dz == 0 ? &out : region[DecorationSlot(dx, dz)];
-                return c ? c->GenBiome(x & 15, z & 15) : -1;
             }
         };
 
@@ -86,7 +80,7 @@ namespace perlite::theend {
         }
 
         // ChorusFlowerBlock.growTreeRecursive.
-        void GrowChorus(View& v, int bx, int by, int bz, WorldRandom& random, int ox, int oz, int reach, int depth) {
+        void GrowChorus(View& v, int bx, int by, int bz, bedrock::MersenneTwister& random, int ox, int oz, int reach, int depth) {
             static const uint16_t plant = Block("minecraft:chorus_plant");
             static const uint16_t flower =
                 BlockCatalog::Instance().Resolve("minecraft:chorus_flower[age=5]") != BlockRegistry::kAir
@@ -165,14 +159,16 @@ namespace perlite::theend {
         auto& spikes = cache[seed];
         if (!spikes.empty())
             return spikes;
-        WorldRandom random = WorldRandom::Legacy(seed);
-        WorldRandom order = WorldRandom::Legacy(static_cast<int64_t>(random.NextLong() & 65535ull));
-        const std::vector<int> sizes = Shuffled(10, order);
+        // BDS shuffles forward using the world's low 32-bit MT19937 seed.
+        // The first slot lies at +X, and integer coordinates truncate toward zero.
+        bedrock::MersenneTwister order(static_cast<uint32_t>(seed));
+        std::array<int,10> sizes{0,1,2,3,4,5,6,7,8,9};
+        for (int i = 1; i < 10; ++i) std::swap(sizes[i], sizes[order.NextInt(i + 1)]);
         for (int j = 0; j < 10; j++) {
-            const double angle = 2.0 * (-std::numbers::pi + std::numbers::pi / 10.0 * j);
+            const double angle = std::numbers::pi / 5.0 * j;
             Spike s;
-            s.x = Floor(42.0 * std::cos(angle));
-            s.z = Floor(42.0 * std::sin(angle));
+            s.x = static_cast<int>(42.0 * std::cos(angle));
+            s.z = static_cast<int>(42.0 * std::sin(angle));
             const int size = sizes[static_cast<size_t>(j)];
             s.radius = 2 + size / 3;
             s.height = 76 + size * 3;
@@ -204,45 +200,46 @@ namespace perlite::theend {
     }
 
     void Decorate(int64_t seed, int chunkX, int chunkZ, const ChunkColumn* const region[], ChunkColumn& out,
-                  const Biomes& biomes) {
-        View view{chunkX, chunkZ, region, out};
+                  const vanilla::LegacyEndDensity& density) {
+        View view{chunkX, chunkZ, region, out, {}};
         static const uint16_t endStone = Block("minecraft:end_stone");
-        // Features of the chunks around that can reach into this one, each with its own seed.
-        for (int oz = -1; oz <= 1; oz++)
-            for (int ox = -1; ox <= 1; ox++) {
-                const int cx = chunkX + ox, cz = chunkZ + oz;
-                const int minX = cx * 16, minZ = cz * 16;
-                const int64_t decoration = DecorationSeed(seed, minX, minZ);
-                const int centerBiome = view.BiomeAt(minX + 8, minZ + 8);
-                // Raw generation: a small floating island, one chunk in 14, between y 55 and 70.
-                if (centerBiome == biomes.smallIslands) {
-                    WorldRandom r = WorldRandom::Legacy(decoration + 0 + 10000ll * 0);
-                    if (r.NextFloat() < 1.0f / 14.0f) {
-                        const int x = minX + r.NextInt(16), z = minZ + r.NextInt(16), y = 55 + r.NextInt(16);
-                        float size = static_cast<float>(r.NextInt(3)) + 4.0f;
-                        for (int i = 0; size > 0.5f; i--) {
-                            for (int j = Floor(-size); j <= static_cast<int>(std::ceil(size)); j++)
-                                for (int k = Floor(-size); k <= static_cast<int>(std::ceil(size)); k++)
-                                    if (static_cast<float>(j * j + k * k) <= (size + 1.0f) * (size + 1.0f))
-                                        view.Set(x + j, y + i, z + k, endStone);
-                            size -= static_cast<float>(r.NextInt(2)) + 0.5f;
-                        }
+        static const uint16_t plant = Block("minecraft:chorus_plant");
+        const uint32_t levelSeed = static_cast<uint32_t>(seed);
+        const auto multipliers = bedrock::LargeFeatureMultipliers(levelSeed);
+        // Origins span [8,23] in each source chunk. Include every adjacent
+        // source that can reach the target, retaining temporary neighbour writes.
+        for (int oz = -2; oz <= 1; ++oz) for (int ox = -2; ox <= 1; ++ox) {
+            const int cx = chunkX + ox, cz = chunkZ + oz;
+            if (int64_t(cx)*cx + int64_t(cz)*cz <= 4096) continue;
+            const float h = density.IslandHeight(cx*2+1,cz*2+1);
+            bedrock::MersenneTwister r(bedrock::DecorationSeed(levelSeed,multipliers,cx,cz));
+            const int minX = cx*16, minZ = cz*16;
+            if (h < -20.0f && r.NextInt(14) == 0) {
+                const int x = minX+8+r.NextInt(16), y=55+r.NextInt(16), z=minZ+8+r.NextInt(16);
+                const auto island = [&] {
+                    float size = 4.0f + r.NextInt(3);
+                    for (int dy = 0; size > 0.5f; --dy) {
+                        for (int dx=Floor(-size); dx<=static_cast<int>(std::ceil(size)); ++dx)
+                            for (int dz=Floor(-size); dz<=static_cast<int>(std::ceil(size)); ++dz)
+                                if (float(dx*dx+dz*dz)<=(size+1)*(size+1))
+                                    view.Set(x+dx,y+dy,z+dz,endStone);
+                        size -= 0.5f+r.NextInt(2);
                     }
-                }
-                // Vegetal decoration: chorus plants on the highlands, 0 to 4 per chunk.
-                if (centerBiome == biomes.highlands) {
-                    WorldRandom r = WorldRandom::Legacy(decoration + 0 + 10000ll * 9);
-                    const int count = r.NextInt(5);
-                    for (int n = 0; n < count; n++) {
-                        const int x = minX + r.NextInt(16), z = minZ + r.NextInt(16);
-                        const int y = view.Top(x, z);
-                        if (y <= 0 || !view.Empty(x, y, z) || view.Get(x, y - 1, z) != endStone)
-                            continue;
-                        view.Set(x, y, z, Block("minecraft:chorus_plant"));
-                        GrowChorus(view, x, y, z, r, x, z, 8, 0);
-                    }
+                };
+                island();
+                if (r.NextInt(4)==0) island();
+            }
+            if (h > 40.0f) {
+                const int count = r.NextInt(5);
+                for (int i=0; i<count; ++i) {
+                    const int x=minX+8+r.NextInt(16), z=minZ+8+r.NextInt(16);
+                    const int y=view.Top(x,z);
+                    if (y<=0 || !view.Empty(x,y,z) || view.Get(x,y-1,z)!=endStone) continue;
+                    view.Set(x,y,z,plant);
+                    GrowChorus(view,x,y,z,r,x,z,8,0);
                 }
             }
+        }
         // The pillars are fixed shapes: whatever part of them falls in this chunk.
         if (std::abs(chunkX) <= 4 && std::abs(chunkZ) <= 4)
             PlaceSpikes(seed, chunkX, chunkZ, out);

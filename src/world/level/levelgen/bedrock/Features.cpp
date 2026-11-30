@@ -2,6 +2,7 @@
 #include "world/level/levelgen/bedrock/Biomes.hpp"
 #include "world/level/levelgen/bedrock/BlockTraits.hpp"
 #include "world/level/levelgen/bedrock/Random.hpp"
+#include "world/level/levelgen/bedrock/Surface.hpp"
 #include "world/level/levelgen/Generator.hpp"
 #include "world/level/block/BlockCatalog.hpp"
 
@@ -19,13 +20,19 @@
 #include <unordered_map>
 
 namespace perlite::bedrock {
+    float FeatureMolangNoise(float x,float z) {
+        // One fixed-seed 2D simplex octave: BDS query.noise, not world noise.
+        static const auto noise=[] { MersenneTwister r(2345); return PerlinSimplex(r,1,false); }();
+        return noise.Sum2d(x,z);
+    }
     namespace {
         using V = json::Value;
         using Tags = std::set<std::string, std::less<>>;
         constexpr int MaxIterations = 512;
         constexpr int MaxDepth = 16;
         constexpr int MaxOps = 12000;
-        constexpr int MaxReach = 16; // bounded adjacent-origin replay
+        constexpr int MaxReach = 24; // includes the offset and radius of the largest ore veins
+        constexpr int ViewSide = 16 + 2 * MaxReach;
 
         std::optional<bool> MatchBiome(const V& f, const Tags& tags) {
             if (f.IsNull()) return true;
@@ -126,6 +133,12 @@ namespace perlite::bedrock {
             else if (s.name == "minecraft:log2") { if (!flatten("new_log_type","_log")) s.name = "minecraft:acacia_log"; }
             else if (s.name == "minecraft:leaves") { if (!flatten("old_leaf_type","_leaves")) s.name = "minecraft:oak_leaves"; }
             else if (s.name == "minecraft:leaves2") { if (!flatten("new_leaf_type","_leaves")) s.name = "minecraft:acacia_leaves"; }
+            else if (s.name == "minecraft:big_dripleaf" || s.name == "minecraft:small_dripleaf_block") {
+                for(auto& [key,val]:s.states)if(key=="direction")if(auto n=std::get_if<int32_t>(&val);n&&*n>=0&&*n<4){
+                    static constexpr const char* dirs[]={"south","west","north","east"};
+                    key="minecraft:cardinal_direction";val=std::string(dirs[*n]);break;
+                }
+            }
             else if (s.name == "minecraft:stone") {
                 if(!flatten("stone_type", "")) {
                     auto it=std::ranges::find_if(s.states,[](const auto& v){return v.first=="stone_type";});
@@ -139,7 +152,11 @@ namespace perlite::bedrock {
                     s.states.erase(it);
                 }
             } else if (s.name == "minecraft:grass") s.name = "minecraft:grass_block";
-            else if (s.name == "minecraft:tallgrass") { s.name = "minecraft:short_grass"; s.states.clear(); }
+            else if (s.name == "minecraft:tallgrass") {
+                s.name="minecraft:short_grass";
+                for(const auto& [key,val]:s.states)if(key=="tall_grass_type")if(auto t=std::get_if<std::string>(&val);t&&*t=="fern")s.name="minecraft:fern";
+                s.states.clear();
+            }
             return s;
         }
         std::vector<BlockSpec> Specs(const V& v) {
@@ -206,31 +223,53 @@ namespace perlite::bedrock {
                 if(type==Constant||type==Surface||hi<=lo)return lo;
                 const int n=hi-lo;
                 if(type==Uniform)return lo+r.NextInt(n);
-                if(type==Triangle)return lo+r.NextInt((n+1)/2)+r.NextInt(n/2+1);
+                if(type==Triangle)return lo+r.NextInt(n/2+1)+r.NextInt((n+1)/2+1);
                 return std::clamp(static_cast<int>(std::lround((lo+hi)*.5+r.NextGaussian()*n/6.0)),lo,hi-1);
             }
         };
         struct Distribution {
             Coord x,y,z;
             int iterations=0;
+            int noiseIterations=0;
             Scalar iterationExpr;
             double chance=1;
+            bool biomeBeeChance=false;
+            int chanceNumerator=0, chanceDenominator=0;
+            bool Passes(MersenneTwister& r) const {
+                if (chance>=1) return true;
+                if (chance<=0) return false;
+                if (chanceDenominator>0) return r.NextInt(chanceDenominator)<chanceNumerator;
+                return r.NextFloat()<chance;
+            }
             bool project=false;
             std::string order="xzy";
             int Iterations(MersenneTwister& r)const{return iterationExpr.Valid()?std::clamp(iterationExpr.Sample(r),0,MaxIterations):iterations;}
-            bool Valid()const{return (iterations>0||iterationExpr.Valid())&&x.type!=Coord::Unsupported&&y.type!=Coord::Unsupported&&z.type!=Coord::Unsupported;}
+            bool Valid()const{return (iterations>0||noiseIterations>0||iterationExpr.Valid())&&x.type!=Coord::Unsupported&&y.type!=Coord::Unsupported&&z.type!=Coord::Unsupported;}
             static Distribution Parse(const V& d,bool) {
                 Distribution out;
-                out.iterationExpr=Scalar::Parse(d["iterations"],false);if(!out.iterationExpr.Valid())return out;
+                out.iterationExpr=Scalar::Parse(d["iterations"],false);
+                if(!out.iterationExpr.Valid()){
+                    auto expr=d["iterations"].String();std::erase_if(expr,[](unsigned char c){return std::isspace(c);});
+                    if(expr=="math.ceil(query.noise(variable.originx/80.0,variable.originz/80.0)*120.0)")out.noiseIterations=120;
+                    else if(expr=="math.ceil(query.noise(variable.originx/80.0,variable.originz/80.0)*80.0)")out.noiseIterations=80;
+                    else return out;
+                }
                 if(out.iterationExpr.type==Scalar::Constant) {out.iterations=static_cast<int>(std::clamp(out.iterationExpr.a,0.0,static_cast<double>(MaxIterations)));out.iterationExpr={};}
                 out.x=Coord::Parse(d["x"],false);out.z=Coord::Parse(d["z"],false);out.y=Coord::Parse(d["y"],true);
                 const auto& c=d["scatter_chance"];
                 if(IsNumber(c))out.chance=std::clamp(c.Number()/100.0,0.0,1.0);
-                else if(c.IsObject()&&c["denominator"].Number()>0)out.chance=std::clamp(c["numerator"].Number()/c["denominator"].Number(),0.0,1.0);
+                else if(c.IsObject()&&c["denominator"].Number()>0) {
+                    out.chance=std::clamp(c["numerator"].Number()/c["denominator"].Number(),0.0,1.0);
+                    const auto den=c["denominator"].Number(),num=c["numerator"].Number();
+                    if (den<=INT32_MAX && den==std::floor(den) && num>=0 && num<=den && num==std::floor(num)) {
+                        out.chanceDenominator=static_cast<int>(den);out.chanceNumerator=static_cast<int>(num);
+                    }
+                }
                 else if(c.IsString()&&c.text=="variable.is_legacy ? 0.0 : 100.0")out.chance=1;
-                else if(!c.IsNull()){out.iterations=0;out.iterationExpr={};}
+                else if(c.IsString()&&c.text.starts_with("query.has_biome_tag('bee_habitat') ?")&&c.text.find("0.035")!=std::string::npos)out.biomeBeeChance=true;
+                else if(!c.IsNull()){out.iterations=0;out.noiseIterations=0;out.iterationExpr={};}
                 out.project=d["project_input_to_floor"].Bool();out.order=d["coordinate_eval_order"].String("xzy");
-                if(out.order.size()!=3||out.order.find('x')==std::string::npos||out.order.find('y')==std::string::npos||out.order.find('z')==std::string::npos){out.iterations=0;out.iterationExpr={};}
+                if(out.order.size()!=3||out.order.find('x')==std::string::npos||out.order.find('y')==std::string::npos||out.order.find('z')==std::string::npos){out.iterations=0;out.noiseIterations=0;out.iterationExpr={};}
                 return out;
             }
         };
@@ -243,16 +282,17 @@ namespace perlite::bedrock {
             ChunkColumn& out;
             std::unordered_map<uint32_t,BlockId> changed;
             int operations=MaxOps;
-            mutable std::array<int16_t,48*48> heightCache{},solidCache{};
+            bool roofedForest=false;
+            mutable std::array<int16_t,ViewSide*ViewSide> heightCache{},solidCache{};
             static constexpr int16_t NoHeight=INT16_MIN;
-            size_t ColumnKey(int x,int z)const{return static_cast<size_t>((z-src.z*16+16)*48+(x-src.x*16+16));}
+            size_t ColumnKey(int x,int z)const{return static_cast<size_t>((z-src.z*16+MaxReach)*ViewSide+(x-src.x*16+MaxReach));}
             bool Inside(IVec3 p) const {
                 return p.y>=kMinY && p.y<kMinY+kHeight &&
                     p.x>=src.x*16-MaxReach && p.x<src.x*16+16+MaxReach &&
                     p.z>=src.z*16-MaxReach && p.z<src.z*16+16+MaxReach;
             }
             uint32_t Key(IVec3 p) const {
-                return static_cast<uint32_t>(((p.y-kMinY)*48 + (p.z-src.z*16+16))*48 + (p.x-src.x*16+16));
+                return static_cast<uint32_t>(((p.y-kMinY)*ViewSide + (p.z-src.z*16+MaxReach))*ViewSide + (p.x-src.x*16+MaxReach));
             }
             const ChunkColumn* Raw(IVec3 p) const {
                 const int dx=(p.x>>4)-dst.x,dz=(p.z>>4)-dst.z;
@@ -296,7 +336,7 @@ namespace perlite::bedrock {
                 const auto* c=Raw(p); if(!c)return -1;
                 if(surface)return c->NetBiome(p.x&15,p.z&15);
                 if(p.y<kMinY || p.y>=kMinY+kHeight)return -1;
-                return c->QuartNet((p.x&15)>>2,(p.y-kMinY)>>2,(p.z&15)>>2);
+                return c->BlockNetBiome(p.x&15,p.y,p.z&15);
             }
         };
         IVec3 Sample(const Distribution& d,IVec3 base,RegionView& view,MersenneTwister& r) {
@@ -367,7 +407,7 @@ namespace perlite::bedrock {
             return out;
         }
         struct Feature {
-            enum Kind { Ore, Single, Scatter, Weighted, Aggregate, Tree, Snap, Threshold, Grow, Search, Patch, Blob, Template, Multiface, NativePlant, Geode } kind;
+            enum Kind { Ore, Single, Scatter, Weighted, Aggregate, Tree, LegacyTrees, Snap, Threshold, Grow, Search, Patch, Blob, Template, Multiface, NativePlant, Geode, Sediment } kind;
             explicit Feature(Kind k) : kind(k) {}
             std::vector<Replace> replace;
             std::vector<std::pair<std::string,int>> children;
@@ -376,7 +416,9 @@ namespace perlite::bedrock {
             double discard=0;
             BlockId block=0,leaf=0;
             int minHeight=4,maxHeight=7,radius=2;
-            bool conifer=false,survive=false;
+            bool conifer=false,survive=false,roofed=false,fallen=false,fancy=false,vines=false;
+            int trunkWidth=1;
+            std::vector<int> heightIntervals;
             std::vector<BlockSpec> ground,allowed;
             WeightedBlocks body,head;
             std::vector<std::pair<Range,int>> heights;
@@ -385,7 +427,7 @@ namespace perlite::bedrock {
             int minAttach=0,searchRange=0,direction=-1,earlyOut=0;
             bool allowAir=true,allowWater=false,embed=false,ageSet=false,rotate=false,leveled=false,unburied=false,solidOnly=false;
             std::array<bool,6> faces{};
-            enum Plant { DeadBush, Reeds, Cactus, Berry, Melon, Pumpkin, Seagrass, Kelp, Pickle, Bamboo, Mushroom, Firefly } plant=DeadBush;
+            enum Plant { DeadBush, Reeds, Cactus, Berry, Melon, Pumpkin, Seagrass, Kelp, Pickle, Bamboo, Mushroom, Firefly, MossVegetation, Dripleaf, LeafLitter, HugeMushroom, PointedDripstone, DripstoneCluster, LargeDripstone } plant=DeadBush;
             double chance=1,edgeChance=0;
             IVec3 min{},max{};
             std::optional<NativeTemplate> native;
@@ -400,7 +442,18 @@ namespace perlite::bedrock {
             std::optional<GeodeSettings> geode;
         };
         bool OpenFor(const RegionView& w,IVec3 p,bool air,bool water){auto b=w.Get(p);return (air&&Blocks::Get().IsAir(b))||(water&&FluidAt(b)==Fluid::Water&&Blocks::Get().Entry(b).liquid);}
-        std::optional<IVec3> SnapTo(RegionView& w,IVec3 p,int direction,int range,bool air,bool water,const std::vector<BlockSpec>& allowed){
+        std::optional<IVec3> SnapTo(RegionView& w,IVec3 p,int direction,int range,bool air,bool water,const std::vector<BlockSpec>& allowed,bool requireOpen=false){
+            if(requireOpen&&!OpenFor(w,p,air,water))return {};
+            if(requireOpen){
+                const int biome=w.Biome(p,false);
+                for(int d=0;d<=range;++d){
+                    const auto q=p.Up(d*direction),support=q.Up(direction);
+                    if(!w.Inside(q)||!w.Raw(q)||!OpenFor(w,q,air,water)||w.Biome(q,false)!=biome)return {};
+                    const auto b=w.Get(support);
+                    if(Blocks::Get().Entry(b).solid)return allowed.empty()||Matches(allowed,b)?std::optional<IVec3>(q):std::nullopt;
+                }
+                return {};
+            }
             const int biome=w.Biome(p,false);
             for(int d=0;d<=range;++d)for(int sign:{direction,-direction}){
                 if(d==0&&sign!=direction)continue;
@@ -422,22 +475,49 @@ namespace perlite::bedrock {
             }return true;
         }
         enum Pass { First, BeforeUnderground, Underground, AfterUnderground, BeforeSurface, Surface, AfterSurface };
+        // Relative order of the vanilla ore rules observed in BDS 1.26.66.1.
+        // Rules for a biome are run in this order, not alphabetical order.
+        // Unlisted/add-on rules retain deterministic lexical ordering.
+        int OreRuleOrder(std::string_view id) {
+            constexpr std::string_view prefix="minecraft:overworld_underground_";
+            constexpr std::string_view ordered[]={
+                "redstone_ore_lower_feature", "lapis_ore_feature", "iron_ore_small_feature",
+                "iron_ore_middle_feature", "gravel_ore_feature", "redstone_ore_feature",
+                "dirt_feature", "tuff_feature", "granite_lower_feature", "diorite_lower_feature",
+                "diorite_upper_feature", "copper_ore_feature", "diamond_ore_buried_feature",
+                "lapis_ore_buried_feature", "gold_ore_feature", "coal_ore_upper_feature",
+                "andesite_upper_feature", "andesite_lower_feature", "coal_ore_lower_feature",
+                "diamond_ore_feature", "gold_ore_lower_feature", "lush_clay",
+                "iron_ore_upper_feature", "diamond_ore_feature_square"
+            };
+            if(id=="minecraft:lush_caves_underground_clay_ore_feature")id="lush_clay";
+            else if(id.starts_with(prefix))id.remove_prefix(prefix.size());
+            else return static_cast<int>(std::size(ordered));
+            auto it=std::ranges::find(ordered,id);
+            return static_cast<int>(it-std::begin(ordered));
+        }
         struct Rule {
             std::string id,feature;
             int pass=0;
             Distribution distribution;
             std::array<bool,256> biomes{};
             uint32_t salt=0;
+            bool volumeBiome=false;
         };
-        uint32_t Salt(std::string_view text) { uint32_t v=2166136261u; for(unsigned char c:text) v=(v^c)*16777619u; return v; }
     }
 
     struct FeatureDecorator::Impl {
+        std::array<Tags,256> tags;
         uint32_t seed;
         std::pair<uint32_t,uint32_t> multipliers;
         std::map<std::string,Feature,std::less<>> features;
         std::vector<Rule> rules;
         size_t unsupported=0;
+        int Iterations(const Distribution& d,IVec3 origin,MersenneTwister& r)const {
+            if(!d.noiseIterations)return d.Iterations(r);
+            const float n=FeatureMolangNoise(origin.x*(1.0f/80.0f),origin.z*(1.0f/80.0f));
+            return std::clamp(static_cast<int>(std::ceil(n*d.noiseIterations)),0,MaxIterations);
+        }
         explicit Impl(int64_t s,const Pack& pack):seed(static_cast<uint32_t>(s)),multipliers(LargeFeatureMultipliers(seed)) {
             for (const auto& [id,doc]:pack.Features()) {
                 if(const V& v=doc["minecraft:ore_feature"];v.IsObject()) {
@@ -469,7 +549,7 @@ namespace perlite::bedrock {
                     if(!f.children.empty())features.emplace(id,std::move(f));
                 } else if(const V& v=doc["minecraft:snap_to_surface_feature"];v.IsObject()) {
                     Feature f{Feature::Snap};f.children.emplace_back(v["feature_to_snap"].String(),1);f.searchRange=static_cast<int>(std::clamp<int64_t>(v["vertical_search_range"].Int(),1,64));
-                    const auto surface=v["surface"].String();if(surface!="floor"&&surface!="ceiling")continue;f.direction=surface=="floor"?-1:1;
+                    const auto surface=v["surface"].String();if(surface!="floor"&&surface!="ceiling"&&surface!="random_horizontal")continue;f.direction=surface=="floor"?-1:surface=="ceiling"?1:0;
                     f.allowAir=v["allow_air_placement"].Bool(true);f.allowWater=v["allow_underwater_placement"].Bool();f.embed=v["embed_in_surface"].Bool();f.allowed=Specs(v["allowed_surface_blocks"]);
                     if(!f.children[0].first.empty())features.emplace(id,std::move(f));
                 } else if(const V& v=doc["minecraft:surface_relative_threshold_feature"];v.IsObject()) {
@@ -529,23 +609,33 @@ namespace perlite::bedrock {
                     if(c["block_intersection"].IsObject()&&f.allowed.empty())continue;
                     features.emplace(id,std::move(f));
                 } else if(const V& v=doc["minecraft:tree_feature"];v.IsObject()) {
-                    // Straight trunks with normal or conical crowns only. Specialized
-                    // branching, roots, giant/fallen trees and decorator components need separate implementations.
-                    const V& trunk=v["trunk"]; const V& canopy=v["canopy"].IsObject()?v["canopy"]:v["spruce_canopy"].IsObject()?v["spruce_canopy"]:v["pine_canopy"];
-                    if(!trunk.IsObject()||!canopy.IsObject())continue;
-                    auto b=Block(trunk["trunk_block"]),l=Block(canopy["leaf_block"]);if(!b||!l)continue;
+                    const V& trunk=v["trunk"].IsObject()?v["trunk"]:v["acacia_trunk"].IsObject()?v["acacia_trunk"]:v["fancy_trunk"].IsObject()?v["fancy_trunk"]:v["fallen_trunk"];
+                    const V& canopy=v["canopy"].IsObject()?v["canopy"]:v["spruce_canopy"].IsObject()?v["spruce_canopy"]:v["pine_canopy"].IsObject()?v["pine_canopy"]:v["roofed_canopy"].IsObject()?v["roofed_canopy"]:v["fancy_canopy"];
+                    const bool fallen=v["fallen_trunk"].IsObject();
+                    if(!trunk.IsObject()||(!canopy.IsObject()&&!fallen))continue;
+                    auto b=Block(trunk["trunk_block"]),l=fallen?b:Block(canopy["leaf_block"]);if(!b||!l)continue;
                     Feature f{Feature::Tree};f.block=*b;f.leaf=*l;f.ground=Specs(v["may_grow_on"]);f.allowed=Specs(v["may_replace"]);
-                    f.minHeight=static_cast<int>(std::clamp<int64_t>(trunk["trunk_height"]["range_min"].Int(4),3,20));f.maxHeight=static_cast<int>(std::clamp<int64_t>(trunk["trunk_height"]["range_max"].Int(f.minHeight),f.minHeight,24));
-                    f.conifer=!v["canopy"].IsObject();f.radius=f.conifer?3:2;
+                    f.roofed=v["roofed_canopy"].IsObject();f.fallen=fallen;f.fancy=v["fancy_trunk"].IsObject();f.vines=trunk["trunk_decoration"].IsObject();
+                    f.trunkWidth=static_cast<int>(std::clamp<int64_t>(trunk["trunk_width"].Int(1),1,2));
+                    const auto& ht=fallen?trunk["log_length"]:trunk["trunk_height"];
+                    f.minHeight=static_cast<int>(std::clamp<int64_t>(ht["range_min"].Int(ht["base"].Int(4)),3,20));f.maxHeight=static_cast<int>(std::clamp<int64_t>(ht["range_max"].Int(f.minHeight),f.minHeight,24));
+                    for(const auto& val:ht["intervals"].items)f.heightIntervals.push_back(static_cast<int>(std::clamp<int64_t>(val.Int(),1,12)));
+                    if(f.fancy)f.maxHeight=std::min(16,f.minHeight+static_cast<int>(ht["variance"].Int(5)));
+                    f.conifer=v["spruce_canopy"].IsObject()||v["pine_canopy"].IsObject();f.radius=f.conifer||f.fancy?3:2;
+                    // The vanilla dirt feature tag omits grass in the registry's tag table,
+                    // but tree placement treats grass-covered soil as a suitable substrate.
+                    if(std::ranges::any_of(f.ground,[](const BlockSpec& s){return std::ranges::find(s.tags,Tag::Dirt)!=s.tags.end();})) {
+                        for(auto n:{"minecraft:grass_block","minecraft:podzol","minecraft:mycelium","minecraft:moss_block"}){BlockSpec ground;ground.name=n;f.ground.push_back(std::move(ground));}
+                    }
                     if(!f.ground.empty()&&!f.allowed.empty())features.emplace(id,std::move(f));
                 }
             }
             // Some rules target engine-native features rather than JSON files. Register
             // bounded implementations of the common plant features. Their exact internal
             // random draws/patch densities are not established by the pack.
-            const auto nativePlant=[&](std::string_view name,std::string_view block,Feature::Plant kind){
+            const auto nativePlant=[&](std::string_view name,std::string_view block,Feature::Plant kind,double chance=1.0){
                 if(features.contains(name)||!BlockCatalog::Instance().Knows(std::string(block)))return;
-                Feature f{Feature::NativePlant};f.block=Blocks::Get().Id(block);f.plant=kind;
+                Feature f{Feature::NativePlant};f.block=Blocks::Get().Id(block);f.plant=kind;f.chance=chance;
                 features.emplace(std::string(name),std::move(f));
             };
             nativePlant("minecraft:dead_bush_feature","minecraft:deadbush",Feature::DeadBush);
@@ -554,7 +644,10 @@ namespace perlite::bedrock {
             nativePlant("minecraft:sweet_berry_bush_feature","minecraft:sweet_berry_bush",Feature::Berry);
             nativePlant("minecraft:melon_feature","minecraft:melon_block",Feature::Melon);
             nativePlant("minecraft:pumpkin_feature","minecraft:pumpkin",Feature::Pumpkin);
-            nativePlant("minecraft:seagrass_feature","minecraft:seagrass",Feature::Seagrass);
+            nativePlant("minecraft:seagrass_feature","minecraft:seagrass",Feature::Seagrass,.3);
+            nativePlant("minecraft:shortest_seagrass_feature","minecraft:seagrass",Feature::Seagrass,.1);
+            nativePlant("minecraft:shorter_seagrass_feature","minecraft:seagrass",Feature::Seagrass,.3);
+            nativePlant("minecraft:taller_seagrass_feature","minecraft:seagrass",Feature::Seagrass,.8);
             nativePlant("minecraft:kelp_feature","minecraft:kelp",Feature::Kelp);
             nativePlant("minecraft:pickle_feature","minecraft:sea_pickle",Feature::Pickle);
             nativePlant("minecraft:bamboo_feature","minecraft:bamboo",Feature::Bamboo);
@@ -562,29 +655,47 @@ namespace perlite::bedrock {
             nativePlant("minecraft:red_mushroom_feature","minecraft:red_mushroom",Feature::Mushroom);
             nativePlant("minecraft:firefly_bush_cluster_feature","minecraft:firefly_bush",Feature::Firefly);
             nativePlant("minecraft:firefly_bush_water_cluster_feature","minecraft:firefly_bush",Feature::Firefly);
-            std::array<Tags,256> tags;
+            nativePlant("minecraft:moss_vegetation_feature","minecraft:moss_block",Feature::MossVegetation);
+            nativePlant("minecraft:dripleaf_feature","minecraft:big_dripleaf",Feature::Dripleaf);
+            nativePlant("minecraft:leaf_litter_feature","minecraft:leaf_litter",Feature::LeafLitter);
+            nativePlant("minecraft:huge_mushroom_feature","minecraft:brown_mushroom_block",Feature::HugeMushroom);
+            nativePlant("minecraft:pointed_dripstone_feature","minecraft:pointed_dripstone",Feature::PointedDripstone);
+            nativePlant("minecraft:dripstone_cluster_feature","minecraft:dripstone_block",Feature::DripstoneCluster);
+            nativePlant("minecraft:large_dripstone_feature","minecraft:dripstone_block",Feature::LargeDripstone);
+            // Engine-native underwater disks used by the vanilla surface rules.
+            // BDS 1.26.66.1 uses maximum radii 7/6/4 and a single radius draw
+            // in [2,maxRadius). Sand and gravel replace a five-block vertical
+            // band; clay replaces a three-block band. No radius draw on land.
+            const auto sediment=[&](std::string_view name,std::string_view block,int radius,int depth) {
+                if(features.contains(name)||!BlockCatalog::Instance().Knows(std::string(block)))return;
+                Feature f{Feature::Sediment};f.block=Blocks::Get().Id(block);f.radius=radius;f.count=depth;
+                features.emplace(std::string(name),std::move(f));
+            };
+            sediment("minecraft:sand_feature","minecraft:sand",7,2);
+            sediment("minecraft:gravel_feature","minecraft:gravel",6,2);
+            sediment("minecraft:clay_feature","minecraft:clay",4,1);
             for(int i=0;i<kBiomeTableSize;++i) {
                 const auto& biome=kBiomeTable[i]; if(biome.id<0||biome.id>255)continue;
                 if(const auto* c=pack.BiomeComponents(biome.pack))for(const auto& tag:(*c)["minecraft:tags"]["tags"].items)if(tag.IsString())tags[biome.id].insert(tag.text);
             }
             for(const auto& [id,doc]:pack.FeatureRules()) {
                 const auto& v=doc["minecraft:feature_rules"];
-                Rule r;r.id=id;r.feature=v["description"]["places_feature"].String();r.salt=Salt(id);
+                Rule r;r.id=id;r.feature=v["description"]["places_feature"].String();r.salt=FeatureRuleHash(id);
                 const std::string pass=v["conditions"]["placement_pass"].String();
                 r.pass=pass=="first_pass"?First:pass=="before_underground_pass"?BeforeUnderground:
                     pass=="underground_pass"?Underground:pass=="after_underground_pass"?AfterUnderground:
                     pass=="before_surface_pass"?BeforeSurface:pass=="surface_pass"?Surface:pass=="after_surface_pass"?AfterSurface:-1;
                 r.distribution=Distribution::Parse(v["distribution"],true);
-                // The older vanilla tree rules reference engine-native features. Approximate
-                // their straight-trunk variants using the actual pack tree definitions.
-                if(r.feature.starts_with("minecraft:legacy:") && r.pass==Surface) {
+                // Legacy forest scatter selects a tree before sampling its inset
+                // z/x coordinates. Keep the pack's single chunk-origin invocation.
+                if(r.feature.starts_with("minecraft:legacy:")&&r.pass==Surface) {
                     const auto name=r.feature.substr(17);
-                    int n=0;
-                    if(name=="plains_tree_feature") {r.feature="minecraft:oak_tree_feature";n=1;r.distribution.chance=.1;}
-                    else if(name=="forest_tree_feature") {r.feature="minecraft:oak_tree_feature";n=10;r.distribution.chance=1;}
-                    else if(name=="birch_forest_tree_feature") {r.feature="minecraft:birch_tree_feature";n=10;r.distribution.chance=1;}
-                    else if(name=="taiga_tree_feature"||name=="cold_taiga_tree_feature") {r.feature="minecraft:spruce_tree_feature";n=10;r.distribution.chance=1;}
-                    if(n){r.distribution.iterations=n;r.distribution.iterationExpr={};r.distribution.x={Coord::Uniform,0,16};r.distribution.z={Coord::Uniform,0,16};r.distribution.y={Coord::Surface};}
+                    Feature f{Feature::LegacyTrees};
+                    if(name=="plains_tree_feature"){f.count=0;f.children={{"minecraft:select_oak_tree_feature",1}};}
+                    else if(name=="forest_tree_feature"){f.count=10;f.children={{"minecraft:select_oak_tree_feature",4},{"minecraft:select_birch_tree_feature",1}};}
+                    else if(name=="birch_forest_tree_feature"){f.count=10;f.children={{"minecraft:select_birch_tree_feature",1}};}
+                    else if(name=="taiga_tree_feature"||name=="cold_taiga_tree_feature"){f.count=10;f.children={{"minecraft:spruce_tree_feature",1}};}
+                    if(!f.children.empty())features.try_emplace(r.feature,std::move(f));
                 }
                 std::set<std::string,std::less<>> visiting;
                 if(r.pass<0||!r.distribution.Valid()||!Supported(r.feature,visiting,0)) {++unsupported;continue;}
@@ -594,9 +705,38 @@ namespace perlite::bedrock {
                     r.biomes[i]=!tags[i].empty()&&*match;
                 }
                 if(!known){++unsupported;continue;}
+                // Cave-only rules sample world Y, even in the surface passes.
+                bool cave=false,other=false;
+                for(size_t i=0;i<tags.size();++i)if(r.biomes[i]) {
+                    if(tags[i].contains("lush_caves")||tags[i].contains("dripstone_caves")||tags[i].contains("deep_dark"))cave=true;
+                    else other=true;
+                }
+                r.volumeBiome=cave&&!other&&!r.distribution.y.UsesSurface();
                 rules.push_back(std::move(r));
             }
-            std::ranges::stable_sort(rules,{},&Rule::pass);
+            std::ranges::stable_sort(rules,[](const Rule& a,const Rule& b) {
+                if(a.pass!=b.pass)return a.pass<b.pass;
+                if(a.pass==Underground)return OreRuleOrder(a.id)<OreRuleOrder(b.id);
+                if(a.pass==Surface){
+                    const auto rank=[](const Rule& r){return r.feature=="minecraft:gravel_feature"?0:r.feature=="minecraft:clay_feature"?1:r.feature=="minecraft:sand_feature"?2:3;};
+                    return rank(a)<rank(b);
+                }
+                if(a.pass==AfterSurface){
+                    const auto rank=[](const Rule& r){
+                        static constexpr std::string_view order[]={"spore_blossom_feature","moss_ceiling_feature","leaf_clay_feature","cave_vines_feature","vegetation_feature","azalea_root_system_feature","vines_feature"};
+                        constexpr std::string_view prefix="minecraft:lush_caves_after_surface_";
+                        if(r.id=="minecraft:overworld_after_surface_tall_grass_feature_rules")return 0;
+                        if(r.id.find("ocean_after_surface_seagrass")!=std::string::npos&&r.id.find("deep_")==std::string::npos)return 1;
+                        if(r.id.find("kelp")!=std::string::npos)return 2;
+                        if(r.id.find("deep_")!=std::string::npos&&r.id.find("ocean_after_surface_seagrass")!=std::string::npos)return 3;
+                        if(!r.id.starts_with(prefix))return 4;
+                        const auto key=std::string_view(r.id).substr(prefix.size());
+                        return 5+static_cast<int>(std::ranges::find(order,key)-std::begin(order));
+                    };
+                    return rank(a)<rank(b);
+                }
+                return false;
+            });
         }
         bool Supported(const std::string& name,std::set<std::string,std::less<>>& visiting,int depth) const {
             auto it=features.find(name);if(it==features.end()||depth>MaxDepth||!visiting.insert(name).second)return false;
@@ -658,22 +798,39 @@ namespace perlite::bedrock {
                 }
                 case Feature::Ore: {
                     bool any=false;
-                    // A bounded vein of overlapping randomized ellipsoids. Pack supplies
-                    // size, replacement materials and exposure probability; placement
-                    // ordering and shape have not been proven equivalent to BDS.
-                    const float a=r.NextFloat()*3.14159265f, spread=f.count/8.0f;
-                    const float dx=std::sin(a)*spread,dz=std::cos(a)*spread;
-                    const int y0=p.y+r.NextInt(3)-1,y1=p.y+r.NextInt(3)-1;
+                    // Bedrock veins are centered eight blocks beyond the sampled X/Z.
+                    // Generate every sphere before replacement, then visit each cell only once.
+                    constexpr float pi=3.1415927410125732f, angleScale=10430.3779296875f;
+                    static const auto sine=[] {
+                        std::array<float,65536> t{};
+                        for(size_t i=0;i<t.size();++i)t[i]=static_cast<float>(std::sin(i*(6.28318530717958647692/65536.0)));
+                        return t;
+                    }();
+                    const float angle=r.NextFloat()*pi*angleScale,spread=f.count*0.125f;
+                    const float dx=sine[static_cast<uint16_t>(static_cast<int>(angle))]*spread;
+                    const float dz=sine[static_cast<uint16_t>(static_cast<int>(angle+16384.0f))]*spread;
+                    const float x0=(dx+8.0f)+p.x,z0=(dz+8.0f)+p.z;
+                    const float x1=(8.0f-dx)+p.x,z1=(8.0f-dz)+p.z;
+                    const float y0=(r.NextInt(3)-2)+p.y,y1=(r.NextInt(3)-2)+p.y;
+                    struct Sphere {float x,y,z,r;};
+                    std::array<Sphere,64> spheres{};
+                    const float step=1.0f/f.count;
                     for(int i=0;i<f.count;++i) {
-                        const float t=static_cast<float>(i)/f.count;
-                        const float cx=p.x+dx*(1-2*t), cz=p.z+dz*(1-2*t), cy=y0+(y1-y0)*t;
-                        const float rad=((std::sin(3.14159265f*t)+1)*r.NextFloat()*f.count/16.0f+1)*0.5f;
+                        const float sx=x0+((x1-x0)*i)*step,sy=y0+((y1-y0)*i)*step,sz=z0+((z1-z0)*i)*step;
+                        const float sinAngle=(i*(step*pi))*angleScale;
+                        const float radius=((sine[static_cast<uint16_t>(static_cast<int>(sinAngle))]+1.0f)*(r.NextFloat()*f.count*0.0625f)+1.0f)*0.5f;
+                        spheres[i]={sx,sy,sz,radius};
+                    }
+                    std::set<uint32_t> visited;
+                    for(int i=0;i<f.count;++i) {
+                        const auto [cx,cy,cz,rad]=spheres[i];
+                        const float rr2=rad*rad;
                         for(int x=static_cast<int>(std::floor(cx-rad));x<=cx+rad;++x)
-                            for(int z=static_cast<int>(std::floor(cz-rad));z<=cz+rad;++z)
-                                for(int y=static_cast<int>(std::floor(cy-rad));y<=cy+rad;++y) {
+                            for(int y=static_cast<int>(std::floor(cy-rad));y<=cy+rad;++y)
+                                for(int z=static_cast<int>(std::floor(cz-rad));z<=cz+rad;++z) {
                                     IVec3 q{x,y,z};if(!w.Inside(q))continue;
-                                    const float a=(x+0.5f-cx)/rad,b=(y+0.5f-cy)/rad,c=(z+0.5f-cz)/rad;
-                                    if(a*a+b*b+c*c>=1)continue;
+                                    const float a=x+0.5f-cx,b=y+0.5f-cy,c=z+0.5f-cz;
+                                    if(a*a+b*b+c*c>=rr2 || !visited.insert(w.Key(q)).second)continue;
                                     const auto old=w.Get(q);
                                     for(const auto& rr:f.replace)if(old!=rr.block&&Matches(rr.allowed,old)) {
                                         bool exposed=false;
@@ -686,8 +843,12 @@ namespace perlite::bedrock {
                     return any;
                 }
                 case Feature::Single: {
+                    // Vanilla's grass placement selects its block even when the
+                    // destination is occupied. Preserve that draw for the next scatter.
+                    const bool grass=name=="minecraft:tall_grass_feature";
+                    BlockId id=grass?Pick(f.body,r):0;
                     if(!Matches(f.allowed,w.Get(p)))return false;
-                    BlockId id=Pick(f.body,r);int matches=0;std::optional<Direction> side;
+                    if(!grass)id=Pick(f.body,r);int matches=0;std::optional<Direction> side;
                     for(Direction d:kAllDirections){const auto k=static_cast<int>(d);const auto b=w.Get(p+Offset(d));if(Matches(f.deny[k],b))return false;
                         if(Matches(f.attach[k],b)){++matches;if(d!=Direction::Up&&d!=Direction::Down)side=d;}}
                     if(matches<f.minAttach)return false;
@@ -695,8 +856,24 @@ namespace perlite::bedrock {
                     return (!f.survive||CanSurvive(w,id,p))&&w.Set(p,id);
                 }
                 case Feature::Scatter: {
-                    bool any=false;if(r.NextFloat()>=f.distribution.chance)return false;
-                    for(int i=0,n=f.distribution.Iterations(r);i<n&&w.operations>0;++i)any|=Place(f.children[0].first,Sample(f.distribution,p,w,r),w,r,depth+1);
+                    bool any=false;
+                    if(f.distribution.biomeBeeChance){
+                        const int b=w.Biome(p,true);double chance=0;
+                        if(b>=0&&b<256&&tags[b].contains("bee_habitat")){
+                            if(tags[b].contains("plains")||tags[b].contains("sunflower_plains"))chance=.05;
+                            else if(tags[b].contains("flower_forest"))chance=.03;
+                            else if(tags[b].contains("birch_forest")||tags[b].contains("birch_forest_hills")||tags[b].contains("birch_forest_mutated")||tags[b].contains("forest")||tags[b].contains("forest_mutated"))chance=.00035;
+                        }
+                        if(r.NextFloat()>=chance)return false;
+                    }else if(!f.distribution.Passes(r))return false;
+                    for(int i=0,n=Iterations(f.distribution,p,r);i<n&&w.operations>0;++i){
+                        if(name=="minecraft:scatter_leaf_litter_feature"){
+                            // BDS consumes two words per axis, even on a failed attempt.
+                            auto gaussian=[&](int radius){auto a=r.NextInt(radius),b=r.NextInt(radius);return a-b;};
+                            int z=gaussian(4),x=gaussian(4),y=gaussian(2);
+                            any|=Place(f.children[0].first,p+IVec3{x,y,z},w,r,depth+1);
+                        }else any|=Place(f.children[0].first,Sample(f.distribution,p,w,r),w,r,depth+1);
+                    }
                     return any;
                 }
                 case Feature::Weighted: {
@@ -704,9 +881,13 @@ namespace perlite::bedrock {
                     int n=r.NextInt(total);for(const auto& c:f.children){n-=c.second;if(n<0)return Place(c.first,p,w,r,depth+1);}return false;
                 }
                 case Feature::Aggregate: {
-                    bool any=false;for(const auto& c:f.children){const bool ok=Place(c.first,p,w,r,depth+1);any|=ok;if(f.earlyOut==1&&ok)return true;if(f.earlyOut==2&&!ok)return false;}return any;
+                    bool any=false;for(const auto& c:f.children){const bool ok=Place(c.first,p,w,r,depth+1);any|=ok;if(f.earlyOut==1&&ok)return true;if(f.earlyOut==2&&!ok)return any;}return any;
                 }
-                case Feature::Snap:{auto q=SnapTo(w,p,f.direction,f.searchRange,f.allowAir,f.allowWater,f.allowed);return q&&Place(f.children[0].first,q->Up(f.embed?f.direction:0),w,r,depth+1);}
+                case Feature::Snap:{
+                    const int direction=f.direction?f.direction:(r.NextBoolean()?1:-1);
+                    auto q=SnapTo(w,p,direction,f.searchRange,f.allowAir,f.allowWater,f.allowed,true);
+                    return q&&Place(f.children[0].first,q->Up(f.embed?direction:0),w,r,depth+1);
+                }
                 case Feature::Threshold:return w.Surface(p.x,p.z,true)-p.y>=f.searchRange&&Place(f.children[0].first,p,w,r,depth+1);
                 case Feature::Grow:{
                     const auto& blocks=Blocks::Get();const auto support=w.Get(p.Up(-f.direction));if(!blocks.Entry(support).solid&&!blocks.Is(support,Tag::Leaves))return false;
@@ -773,23 +954,137 @@ namespace perlite::bedrock {
                     if(ok&&r.NextFloat()<f.chance){const int start=r.NextInt(6);for(int i=0;i<6;++i)if(place(placed+Offset(kAllDirections[(start+i)%6])))break;}
                     return ok;
                 }
+                case Feature::Sediment: {
+                    const auto& blocks=Blocks::Get();
+                    if(!OpenFor(w,p,false,true))return false;
+                    const int radius=2+r.NextInt(f.radius-2);
+                    const bool clay=blocks.NameIs(f.block,"minecraft:clay");
+                    bool any=false;
+                    for(int x=-radius;x<=radius;++x)for(int z=-radius;z<=radius;++z){
+                        if(x*x+z*z>radius*radius)continue;
+                        for(int y=-f.count;y<=f.count;++y){
+                            const auto at=p+IVec3{x,y,z};const auto old=w.Get(at);
+                            if(blocks.Is(old,Tag::Dirt)||(!clay&&blocks.NameIs(old,"minecraft:grass_block"))||
+                               (clay&&blocks.NameIs(old,"minecraft:clay")))any|=w.Set(at,f.block);
+                        }
+                    }
+                    return any;
+                }
                 case Feature::NativePlant: {
                     const auto& blocks=Blocks::Get();const auto kind=f.plant;
-                    const bool aquatic=kind==Feature::Seagrass||kind==Feature::Kelp||kind==Feature::Pickle;
+                    if(kind==Feature::MossVegetation){
+                        if(!OpenFor(w,p,true,false)||!blocks.NameIs(w.Get(p.Down()),"minecraft:moss_block"))return false;
+                        // The pack does not specify the native vegetation weights.
+                        const int n=r.NextInt(20);
+                        const char* name=n<8?"minecraft:moss_carpet":n<15?"minecraft:short_grass":n<17?"minecraft:tall_grass":n<19?"minecraft:azalea":"minecraft:flowering_azalea";
+                        auto id=blocks.Id(name);
+                        if(blocks.NameIs(id,"minecraft:tall_grass")){
+                            if(!w.Inside(p.Up())||!w.Raw(p.Up())||!OpenFor(w,p.Up(),true,false)||w.operations<2)return false;
+                            if(!w.Set(p,blocks.With(id,"upper_block_bit",false)))return false;
+                            return w.Set(p.Up(),blocks.With(id,"upper_block_bit",true));
+                        }
+                        return w.Set(p,id);
+                    }
+                    if(kind==Feature::LeafLitter){
+                        auto id=blocks.With(f.block,"growth",static_cast<int32_t>(r.NextInt(4)));
+                        static constexpr const char* directions[]={"south","west","north","east"};
+                        id=blocks.With(id,"minecraft:cardinal_direction",std::string(directions[r.NextInt(4)]));
+                        if(!OpenFor(w,p,true,false)&&!blocks.NameIs(w.Get(p),"minecraft:leaf_litter"))return false;
+                        if(!blocks.Is(w.Get(p.Down()),Tag::Dirt)&&!blocks.NameIs(w.Get(p.Down()),"minecraft:grass_block")&&!blocks.NameIs(w.Get(p.Down()),"minecraft:podzol"))return false;
+                        return w.Set(p,id);
+                    }
+                    if(kind==Feature::HugeMushroom){
+                        const int h=4+r.NextInt(3);bool red=r.NextBoolean();const auto cap=blocks.Id(red?"minecraft:red_mushroom_block":"minecraft:brown_mushroom_block");
+                        const auto stem=blocks.Id("minecraft:mushroom_stem");
+                        if(!blocks.Entry(w.Get(p.Down())).solid)return false;
+                        for(int y=0;y<h;++y)if(!OpenFor(w,p.Up(y),true,false))return false;
+                        for(int y=0;y<h;++y)w.Set(p.Up(y),stem);
+                        const int rad=red?2:3;for(int x=-rad;x<=rad;++x)for(int z=-rad;z<=rad;++z){if(std::abs(x)==rad&&std::abs(z)==rad)continue;auto q=p+IVec3{x,h,z};if(OpenFor(w,q,true,false))w.Set(q,cap);}
+                        return true;
+                    }
+                    if(kind==Feature::Dripleaf){
+                        if(!OpenFor(w,p,true,true)||!blocks.Entry(w.Get(p.Down())).solid)return false;
+                        static constexpr const char* names[]={"minecraft:big_dripleaf_south_feature","minecraft:big_dripleaf_west_feature","minecraft:big_dripleaf_north_feature","minecraft:big_dripleaf_east_feature"};
+                        return Place(names[r.NextInt(4)],p,w,r,depth+1);
+                    }
+                    if(kind==Feature::PointedDripstone||kind==Feature::DripstoneCluster||kind==Feature::LargeDripstone){
+                        const auto rock=blocks.Id("minecraft:dripstone_block"),tip=blocks.Id("minecraft:pointed_dripstone");
+                        auto spike=[&](IVec3 q,int dir,int length,bool base)->bool{
+                            if(!w.Inside(q)||!w.Raw(q)||!OpenFor(w,q,true,true)||!blocks.Entry(w.Get(q.Up(-dir))).solid)return false;
+                            int actual=0;for(;actual<length&&w.Inside(q.Up(dir*actual))&&w.Raw(q.Up(dir*actual))&&OpenFor(w,q.Up(dir*actual),true,true);++actual){}
+                            if(!actual||w.operations<actual+(base?1:0))return false;
+                            auto support=q.Up(-dir);
+                            if(base&&(blocks.NameIs(w.Get(support),"minecraft:stone")||blocks.NameIs(w.Get(support),"minecraft:deepslate")||blocks.NameIs(w.Get(support),"minecraft:tuff")))w.Set(support,rock);
+                            for(int i=0;i<actual;++i){auto at=q.Up(dir*i);auto id=blocks.With(tip,"hanging",dir<0);
+                                id=blocks.With(id,"dripstone_thickness",std::string(i==actual-1?"tip":i==actual-2?"frustum":i==0?"base":"middle"));
+                                if(FluidAt(w.Get(at))==Fluid::Water&&blocks.Entry(id).waterloggable)id=blocks.Flooded(id);w.Set(at,id);
+                            }
+                            return true;
+                        };
+                        if(kind==Feature::PointedDripstone){
+                            const bool floor=blocks.Entry(w.Get(p.Down())).solid,ceiling=blocks.Entry(w.Get(p.Up())).solid;
+                            if(!floor&&!ceiling)return false;
+                            return spike(p,floor&&(!ceiling||r.NextBoolean())?1:-1,1+r.NextInt(3),true);
+                        }
+                        if(!OpenFor(w,p,true,false))return false;
+                        const int radius=kind==Feature::LargeDripstone?2+r.NextInt(4):2+r.NextInt(3);
+                        bool any=false;
+                        for(int dx=-radius;dx<=radius;++dx)for(int dz=-radius;dz<=radius;++dz){
+                            if(dx*dx+dz*dz>radius*radius||r.NextFloat()>.65f)continue;
+                            for(int dir:{1,-1}){
+                                auto q=SnapTo(w,p+IVec3{dx,0,dz},-dir,6,true,false,{});if(!q)continue;
+                                any|=spike(*q,dir,1+r.NextInt(kind==Feature::LargeDripstone?7:4),true);
+                            }
+                        }
+                        return any;
+                    }
+                    if(kind==Feature::Seagrass||kind==Feature::Kelp){
+                        // Nested scatters may start well above the water surface.
+                        IVec3 q{p.x,w.Surface(p.x,p.z,true),p.z};
+                        if(!w.Inside(q)||!w.Raw(q))return false;
+                        if(!OpenFor(w,q,false,true)||!CanSurvive(w,f.block,q)){
+                            if(kind==Feature::Seagrass&&(blocks.NameIs(w.Get(q),"minecraft:kelp")||blocks.NameIs(w.Get(q),"minecraft:seagrass")))r.Skip(4);
+                            return false;
+                        }
+                        int waterDepth=0;
+                        while(w.Inside(q.Up(waterDepth))&&OpenFor(w,q.Up(waterDepth),false,true))++waterDepth;
+                        if(kind==Feature::Kelp){
+                            if(waterDepth<4)return false;
+                            const int length=std::min(waterDepth-1,3+r.NextInt(waterDepth-3));
+                            // A successful BDS kelp placement consumes five MT words,
+                            // including four draws after the length selection. A failed
+                            // placement (including duplicate columns) consumes none.
+                            r.Skip(4);
+                            if(w.operations<length)return false;
+                            for(int i=0;i<length;++i){
+                                const auto id=blocks.With(f.block,"kelp_age",static_cast<int32_t>(std::clamp(25-length+i,0,25)));
+                                if(!w.Set(q.Up(i),blocks.Flooded(id)))return false;
+                            }
+                            return true;
+                        }
+                        const bool tall=r.NextFloat()<f.chance&&waterDepth>=2;
+                        // Successful native grass calls consume five words; an
+                        // already occupied aquatic column consumes four.
+                        r.Skip(4);
+                        if(w.operations<(tall?2:1))return false;
+                        auto grass=[&](const char* type){return blocks.Flooded(blocks.With(f.block,"sea_grass_type",std::string(type)));};
+                        if(!w.Set(q,grass(tall?"double_bot":"default")))return false;
+                        return !tall||w.Set(q.Up(),grass("double_top"));
+                    }
+                    const bool aquatic=kind==Feature::Pickle;
                     const int attempts=kind==Feature::Reeds?12:kind==Feature::Cactus?8:kind==Feature::Melon||kind==Feature::Pumpkin?32:kind==Feature::Firefly?12:1;
                     bool any=false;
                     for(int n=0;n<attempts&&w.operations>0;++n){
                         IVec3 q=p;if(n){q.x+=r.NextInt(8)-r.NextInt(8);q.z+=r.NextInt(8)-r.NextInt(8);q.y+=r.NextInt(4)-r.NextInt(4);}
-                        if(aquatic){auto floor=SnapTo(w,q,-1,24,false,true,{});if(!floor)continue;q=*floor;}
+                        if(aquatic)q.y=w.Surface(q.x,q.z,true);
                         if(!w.Inside(q)||!w.Raw(q)||!OpenFor(w,q,!aquatic,aquatic))continue;
                         const auto ground=w.Get(q.Down());
                         if(kind==Feature::DeadBush&&!blocks.Is(ground,Tag::Sand)&&!blocks.Is(ground,Tag::Dirt)&&blocks.NameOf(ground).find("terracotta")==std::string::npos)continue;
                         if((kind==Feature::Berry||kind==Feature::Melon||kind==Feature::Pumpkin||kind==Feature::Firefly||kind==Feature::Bamboo)&&!blocks.Is(ground,Tag::Dirt)&&!blocks.Is(ground,Tag::Mud)&&!blocks.NameIs(ground,"minecraft:grass_block"))continue;
-                        if(kind==Feature::Reeds||kind==Feature::Cactus||kind==Feature::Bamboo||kind==Feature::Kelp){
-                            int len=kind==Feature::Kelp?1+r.NextInt(10):kind==Feature::Bamboo?3+r.NextInt(9):1+r.NextInt(3);
+                        if(kind==Feature::Reeds||kind==Feature::Cactus||kind==Feature::Bamboo){
+                            int len=kind==Feature::Bamboo?3+r.NextInt(9):1+r.NextInt(3);
                             for(int y=0;y<len&&w.operations>0;++y){auto at=q.Up(y);if(!w.Inside(at)||!OpenFor(w,at,!aquatic,aquatic)||!CanSurvive(w,f.block,at))break;
                                 auto id=f.block;
-                                if(kind==Feature::Kelp){if(blocks.State(id,"kelp_age"))id=blocks.With(id,"kelp_age",static_cast<int32_t>(y==len-1?r.NextInt(26):0));if(blocks.Entry(id).waterloggable)id=blocks.Flooded(id);}
                                 if(!w.Set(at,id))break;any=true;
                             }
                         }else if(CanSurvive(w,f.block,q)){
@@ -801,18 +1096,93 @@ namespace perlite::bedrock {
                         }
                     }return any;
                 }
+                case Feature::LegacyTrees: {
+                    // The legacy count logic uses two random draws and inset [1,15) positions.
+                    // Tree-choice weights and detailed decoration streams are approximations.
+                    const int initial=r.NextInt(10);
+                    const int n=initial==0?static_cast<int>(r.NextFloat()*f.count):f.count>=1?f.count+std::max(7,r.NextInt(10))-7:(r.NextFloat()<.1f?1:0);
+                    bool any=false;
+                    for(int i=0;i<n&&w.operations>0;++i){
+                        std::string selected=f.children.front().first;
+                        if(f.children.size()==2){if(r.NextInt(5)==0)selected=f.children.back().first;else if(r.NextInt(10)==0)selected="minecraft:fancy_oak_tree_feature";}
+                        const int z=p.z+1+r.NextInt(14),x=p.x+1+r.NextInt(14);
+                        int y=w.Surface(x,z,false);while(y>kMinY&&(Blocks::Get().Is(w.Get({x,y-1,z}),Tag::Leaves)||Blocks::Get().Is(w.Get({x,y-1,z}),Tag::Logs)||Blocks::Get().Is(w.Get({x,y-1,z}),Tag::Replaceable)))--y;
+                        IVec3 q{x,y,z};
+                        if(Place(selected,q,w,r,depth+1)){any=true;Place("minecraft:scatter_leaf_litter_feature",q,w,r,depth+1);}
+                    }
+                    return any;
+                }
                 case Feature::Tree: {
-                    const int h=f.minHeight+r.NextInt(f.maxHeight-f.minHeight+1);
-                    if(p.y+h+1>=kMinY+kHeight||!Matches(f.ground,w.Get(p.Down())))return false;
-                    for(int y=0;y<h;++y)if(!Matches(f.allowed,w.Get(p.Up(y))))return false;
-                    for(int y=0;y<h;++y)w.Set(p.Up(y),f.block);
-                    const int start=f.conifer?std::max(2,h/3):h-3;
-                    for(int y=start;y<=h;++y) {
-                        int radius=f.conifer?std::min(f.radius,(h-y+1)/2):y>=h-1?1:2;
-                        for(int dx=-radius;dx<=radius;++dx)for(int dz=-radius;dz<=radius;++dz) {
-                            if(dx==0&&dz==0&&y<h)continue;
-                            if(radius>1&&std::abs(dx)==radius&&std::abs(dz)==radius&&r.NextBoolean())continue;
-                            IVec3 q=p+IVec3{dx,y,dz};if(Matches(f.allowed,w.Get(q)))w.Set(q,f.leaf);
+                    const auto& blocks=Blocks::Get();
+                    int h=f.minHeight;
+                    if(f.heightIntervals.empty())h+=r.NextInt(f.maxHeight-f.minHeight);else for(int n:f.heightIntervals)h+=r.NextInt(n);
+                    auto soil=[&](IVec3 q){return Matches(f.ground,w.Get(q.Down()));};
+                    auto replace=[&](IVec3 q){return w.Inside(q)&&w.Raw(q)&&Matches(f.allowed,w.Get(q));};
+                    auto dirt=blocks.Id("minecraft:dirt");
+                    if(!soil(p)||p.y+h+1>=kMinY+kHeight)return false;
+                    if(f.fallen){
+                        const int d=r.NextInt(4);const IVec3 dir=Offset(static_cast<Direction>(d+2));
+                        if(!replace(p))return false;
+                        for(int i=2;i<=h;++i)if(!soil(p+dir*i)||!replace(p+dir*i))return false;
+                        w.Set(p,f.block);auto log=blocks.With(f.block,"pillar_axis",std::string(dir.x?"x":"z"));
+                        for(int i=2;i<=h;++i)w.Set(p+dir*i,log);return true;
+                    }
+                    // A 2x2 roofed trunk needs four supported columns. Validate before writes.
+                    for(int x=0;x<f.trunkWidth;++x)for(int z=0;z<f.trunkWidth;++z){
+                        auto base=p+IVec3{x,0,z};if(!soil(base))return false;
+                        for(int y=0;y<h;++y){
+                            const auto q=base.Up(y);
+                            if(!replace(q))return false;
+                            if(w.roofedForest&&Blocks::Get().Is(w.Get(q),Tag::Leaves))return false;
+                        }
+                    }
+                    if(f.roofed&&!f.vines&&f.trunkWidth==2){
+                        // Roofed trees use a two-column core with short vertical
+                        // branch logs along its perimeter. The branch RNG begins
+                        // four words after the trunk-height draws; keep the
+                        // observed stream even while lean/top shape is approximate.
+                        r.Skip(4);
+                        for(int x=0;x<2;++x)for(int z=0;z<2;++z){
+                            auto base=p+IVec3{x,0,z};if(blocks.NameIs(w.Get(base.Down()),"minecraft:grass_block"))w.Set(base.Down(),dirt);
+                            for(int y=0;y<h;++y)w.Set(base.Up(y),f.block);
+                        }
+                        auto leaf=[&](IVec3 q){if(replace(q))w.Set(q,f.leaf);};
+                        auto layer=[&](IVec3 base,int radius,int width,bool corners){
+                            for(int x=-radius;x<radius+width;++x)for(int z=-radius;z<radius+width;++z){
+                                if(!corners&&(x==-radius||x==radius+width-1)&&(z==-radius||z==radius+width-1))continue;
+                                leaf(base+IVec3{x,0,z});
+                            }
+                        };
+                        layer(p.Up(h-2),3,2,false);layer(p.Up(h-1),3,2,false);
+                        layer(p.Up(h),2,2,false);layer(p.Up(h+1),0,2,true);
+                        for(int x=-1;x<=2;++x)for(int z=-1;z<=2;++z){
+                            if(x>=0&&x<2&&z>=0&&z<2)continue;
+                            if(r.NextInt(3)!=0)continue;
+                            const int len=2+r.NextInt(3);
+                            auto branch=p+IVec3{x,h-2,z};
+                            for(int i=0;i<len;++i)if(replace(branch.Down(i)))w.Set(branch.Down(i),f.block);
+                            layer(branch,2,1,false);layer(branch.Up(),1,1,true);
+                        }
+                        return true;
+                    }
+                    const int start=f.roofed?h-3:f.conifer?std::max(2,h/3):h-3;
+                    for(int x=0;x<f.trunkWidth;++x)for(int z=0;z<f.trunkWidth;++z){
+                        auto base=p+IVec3{x,0,z};if(blocks.NameIs(w.Get(base.Down()),"minecraft:grass_block"))w.Set(base.Down(),dirt);
+                        for(int y=0;y<h;++y)w.Set(base.Up(y),f.block);
+                    }
+                    for(int y=start;y<=h;++y){
+                        int radius=f.roofed?(y==h?1:y==h-1?2:3):f.conifer?std::min(f.radius,(h-y+1)/2):f.fancy?(y==h?2:3):y>=h-1?1:2;
+                        for(int dx=-radius;dx<radius+f.trunkWidth;++dx)for(int dz=-radius;dz<radius+f.trunkWidth;++dz){
+                            bool corner=(dx==-radius||dx==radius+f.trunkWidth-1)&&(dz==-radius||dz==radius+f.trunkWidth-1);
+                            if(corner&&(y==h||r.NextBoolean()))continue;
+                            auto q=p+IVec3{dx,y,dz};if(replace(q))w.Set(q,f.leaf);
+                        }
+                    }
+                    if(f.vines){
+                        const auto vine=blocks.Id("minecraft:vine");
+                        for(int y=1;y<h;++y)for(auto dir:{Direction::North,Direction::South,Direction::West,Direction::East}){
+                            auto offset=Offset(dir);int mask=dir==Direction::North?1:dir==Direction::South?4:dir==Direction::West?8:2;
+                            for(int i=0;i<f.trunkWidth;++i){auto q=p+IVec3{offset.x<0?-1:offset.x>0?f.trunkWidth:i,y,offset.z<0?-1:offset.z>0?f.trunkWidth:i};if(replace(q)&&r.NextInt(7)<6)w.Set(q,blocks.With(vine,"vine_direction_bits",int32_t(mask)));}
                         }
                     }
                     return true;
@@ -821,19 +1191,57 @@ namespace perlite::bedrock {
             return false;
         }
         void Decorate(ChunkPos dst,const ChunkColumn* const* region,ChunkColumn& out) const {
-            for(int dz=-1;dz<=1;++dz)for(int dx=-1;dx<=1;++dx) {
-                if(!region[DecorationSlot(dx,dz)])continue;
+            // The large vanilla veins can reach two chunks west/north of the
+            // destination because their center has a positive eight-block offset.
+            for(int dz=-2;dz<=1;++dz)for(int dx=-2;dx<=1;++dx) {
+                const auto* source=region[DecorationSlot(dx,dz)];if(!source)continue;
+                const bool outer=dx==-2||dz==-2;
                 const ChunkPos src{dst.x+dx,dst.z+dz};
                 RegionView view(dst,src,region,out);
                 const uint32_t base=DecorationSeed(seed,multipliers,src.x,src.z);
-                for(const auto& rule:rules) {
-                    if(view.operations<=0)break;
-                    MersenneTwister r(base^rule.salt);
-                    if(r.NextFloat()>=rule.distribution.chance)continue;
-                    for(int i=0,n=rule.distribution.Iterations(r);i<n&&view.operations>0;++i) {
+                const auto biomes=source->DecorationBiomes();
+                auto run=[&](const Rule& rule,int biome,IVec3* lastOrigin=nullptr) {
+                    if(view.operations<=0)return;
+                    if(outer) {
+                        const auto feature=features.find(rule.feature);
+                        if(feature==features.end()||feature->second.kind!=Feature::Ore)return;
+                    }
+                    if(biome>=0&&!rule.biomes[biome])return;
+                    const uint32_t ruleSeed=FeatureRuleSeed(base,rule.salt);
+                    MersenneTwister r(ruleSeed),featureRandom(ruleSeed);
+                    if(!rule.distribution.Passes(r))return;
+                    for(int i=0,n=Iterations(rule.distribution,lastOrigin?*lastOrigin:IVec3{src.x*16,0,src.z*16},r);i<n&&view.operations>0;++i) {
                         IVec3 p=Sample(rule.distribution,{src.x*16,0,src.z*16},view,r);
-                        int b=view.Biome(p,rule.pass<BeforeUnderground||rule.pass>AfterUnderground);
-                        if(b>=0&&b<256&&rule.biomes[b])Place(rule.feature,p,view,r,0);
+                        view.roofedForest=rule.id=="minecraft:roofed_forest_surface_roofed_tree_feature_rules";
+                        if(view.roofedForest) {
+                            // The forest rule uses the original terrain height, not
+                            // the top of leaves and logs placed by earlier attempts.
+                            if(const auto* raw=view.Raw(p))for(int y=kMinY+kHeight-1;y>=kMinY;--y)if(!Blocks::Get().IsAir(raw->Get(p.x&15,y,p.z&15))){p.y=y+1;break;}
+                        }
+                        int b=view.Biome(p,!rule.volumeBiome&&(rule.pass<BeforeUnderground||rule.pass>AfterUnderground));
+                        if(b>=0&&b<256&&rule.biomes[b]&&(biome<0||b==biome)){if(lastOrigin)*lastOrigin=p;Place(rule.feature,p,view,featureRandom,0);}
+                    }
+                };
+                for(int pass=First;pass<=AfterSurface;++pass) {
+                    if(pass==Underground) {
+                        // BDS starts a fresh feature stream for each biome/rule pair.
+                        for(int biome:biomes)for(const auto& rule:rules)if(rule.pass==pass)run(rule,biome);
+                    }else if(!outer&&pass==AfterSurface) {
+                        // Molang rule iteration counts inherit the previous
+                        // eligible origin in this biome/pass. Scatter coordinates
+                        // still start at the chunk origin; reset both streams for
+                        // each rule, as for underground placement.
+                        for(int biome:biomes){
+                            IVec3 lastOrigin{src.x*16,0,src.z*16};
+                            for(const auto& rule:rules)if(rule.pass==pass)run(rule,biome,&lastOrigin);
+                        }
+                    }else if(!outer) {
+                        for(const auto& rule:rules)if(rule.pass==pass) {
+                            const auto feature=features.find(rule.feature);
+                            if(rule.volumeBiome||(feature!=features.end()&&feature->second.kind==Feature::Sediment)) {
+                                for(int biome:biomes)run(rule,biome);
+                            }else run(rule,-1);
+                        }
                     }
                 }
             }
