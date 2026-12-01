@@ -111,11 +111,12 @@ namespace perlite {
             return UseBucket(by, item.name, true, x, y, z, face);
         if ((item.name == "minecraft:flint_and_steel" || item.name == "minecraft:fire_charge") &&
             NameOf(BlockAt(dimension, x, y, z)) == "minecraft:tnt") {
+            if (!MobsIn(dimension).SpawnPrimedTnt(x + 0.5, y, z + 0.5, 80)) return false;
             ApplyBlock(dimension, x, y, z, BlockRegistry::kAir);
-            MobsIn(dimension).SpawnPrimedTnt(x + 0.5, y, z + 0.5, 80);
-            if (!by.Creative() && item.name == "minecraft:fire_charge") {
-                by.Inventory().TakeHeld(1);
-                by.SendSlot(by.Inventory().selected);
+            if (!by.Creative()) {
+                if (item.name == "minecraft:fire_charge") by.Inventory().TakeHeld(1);
+                else by.DamageHeld(1);
+                by.SendHeldSlot();
             }
             return true;
         }
@@ -131,7 +132,7 @@ namespace perlite {
                     by.Inventory().TakeHeld(1);
                 else
                     by.DamageHeld(1);
-                by.SendSlot(by.Inventory().selected);
+                by.SendHeldSlot();
             }
             return true;
         }
@@ -142,7 +143,7 @@ namespace perlite {
             auto* world=LoadedWorld(dimension);const auto range=RangeOf(dimension);
             if(!world||ty<range.minY||ty>range.MaxY()||!world->Column(tx>>4,tz>>4)||!by.InReach(tx,ty,tz)||BlockSolid(world->GetBlock(tx,ty,tz)))return false;
             if(!MobsIn(dimension).Spawn(mob,tx+0.5,ty,tz+0.5,true))return false;
-            if(!by.Creative()){by.Inventory().TakeHeld(1);by.SendSlot(by.Inventory().selected);}
+            if(!by.Creative()){by.Inventory().TakeHeld(1);by.SendHeldSlot();}
             return true;
         }
         if (item.name == "minecraft:end_crystal")
@@ -164,7 +165,7 @@ namespace perlite {
             ApplyBlock(dimension, x, y, z, BlockCatalog::Instance().Resolve(state));
             if (!by.Creative()) {
                 by.Inventory().TakeHeld(1);
-                by.SendSlot(by.Inventory().selected);
+                by.SendHeldSlot();
             }
             const auto filled = [&](int bx, int bz) {
                 const uint16_t b = BlockAt(dimension, bx, y, bz);

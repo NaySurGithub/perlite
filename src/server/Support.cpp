@@ -21,8 +21,12 @@ namespace perlite {
         // The world as the block rules read it: the liquid layer's water shows as a flooded block.
         class WorldView : public bedrock::BlockView {
         public:
-            explicit WorldView(ChunkManager& world) : world(world) {}
+            explicit WorldView(ChunkManager& world, std::span<const BlockPlacementPreview> preview)
+                : world(world), preview(preview) {}
             bedrock::BlockId Get(const IVec3& p) const override {
+                for (const auto& entry : preview)
+                    if (entry.x == p.x && entry.y == p.y && entry.z == p.z)
+                        return entry.water ? Blocks::Get().Flooded(entry.block) : entry.block;
                 if (p.y < kMinY || p.y >= kMinY + kHeight || !world.Peek({p.x >> 4, p.z >> 4}))
                     return bedrock::kAirId;
                 const uint16_t block = world.GetBlock(p.x, p.y, p.z);
@@ -35,6 +39,7 @@ namespace perlite {
 
         private:
             ChunkManager& world;
+            std::span<const BlockPlacementPreview> preview;
         };
 
         std::string Bare(const std::string& name) { return name.starts_with("minecraft:") ? name.substr(10) : name; }
@@ -57,12 +62,13 @@ namespace perlite {
             supportQueue.push_back({dimension, x + d[0], y + d[1], z + d[2]});
     }
 
-    bool Server::StillSupported(int dimension, int x, int y, int z, uint16_t block) {
+    bool Server::StillSupported(int dimension, int x, int y, int z, uint16_t block,
+                                std::span<const BlockPlacementPreview> preview) {
         const Blocks& b = Blocks::Get();
         if (block == BlockRegistry::kAir || block >= bedrock::kFloodedBit)
             return true;
         ChunkManager& world = World(dimension);
-        const WorldView view(world);
+        const WorldView view(world, preview);
         const IVec3 pos{x, y, z};
         const BlockEntry& e = b.Entry(block);
         if (e.liquid)

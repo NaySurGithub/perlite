@@ -423,6 +423,14 @@ namespace perlite::bedrock {
             int minHeight=4,maxHeight=7,radius=2;
             bool conifer=false,survive=false,roofed=false,fallen=false,fancy=false,vines=false;
             int trunkWidth=1;
+            struct AcaciaSettings {
+                Range leanHeight,leanSteps,branchLength,branchPosition;
+                bool diagonal=false;
+                double branchChance=0;
+                int radius=3,branchRadius=2;
+                BlockId branchLeaf=0;
+            };
+            std::optional<AcaciaSettings> acacia;
             std::vector<int> heightIntervals;
             std::vector<BlockSpec> ground,allowed;
             WeightedBlocks body,head;
@@ -616,7 +624,7 @@ namespace perlite::bedrock {
                     features.emplace(id,std::move(f));
                 } else if(const V& v=doc["minecraft:tree_feature"];v.IsObject()) {
                     const V& trunk=v["trunk"].IsObject()?v["trunk"]:v["acacia_trunk"].IsObject()?v["acacia_trunk"]:v["fancy_trunk"].IsObject()?v["fancy_trunk"]:v["fallen_trunk"];
-                    const V& canopy=v["canopy"].IsObject()?v["canopy"]:v["spruce_canopy"].IsObject()?v["spruce_canopy"]:v["pine_canopy"].IsObject()?v["pine_canopy"]:v["roofed_canopy"].IsObject()?v["roofed_canopy"]:v["fancy_canopy"];
+                    const V& canopy=v["canopy"].IsObject()?v["canopy"]:v["spruce_canopy"].IsObject()?v["spruce_canopy"]:v["pine_canopy"].IsObject()?v["pine_canopy"]:v["roofed_canopy"].IsObject()?v["roofed_canopy"]:v["acacia_canopy"].IsObject()?v["acacia_canopy"]:v["fancy_canopy"];
                     const bool fallen=v["fallen_trunk"].IsObject();
                     if(!trunk.IsObject()||(!canopy.IsObject()&&!fallen))continue;
                     auto b=Block(trunk["trunk_block"]),l=fallen?b:Block(canopy["leaf_block"]);if(!b||!l)continue;
@@ -628,6 +636,20 @@ namespace perlite::bedrock {
                     for(const auto& val:ht["intervals"].items)f.heightIntervals.push_back(static_cast<int>(std::clamp<int64_t>(val.Int(),1,12)));
                     if(f.fancy)f.maxHeight=std::min(16,f.minHeight+static_cast<int>(ht["variance"].Int(5)));
                     f.conifer=v["spruce_canopy"].IsObject()||v["pine_canopy"].IsObject();f.radius=f.conifer||f.fancy?3:2;
+                    if(v["acacia_trunk"].IsObject()&&v["acacia_canopy"].IsObject()) {
+                        Feature::AcaciaSettings a;
+                        const auto& lean=trunk["trunk_lean"],&branches=trunk["branches"],&branch=branches["branch_canopy"]["acacia_canopy"];
+                        a.leanHeight=ReadRange(lean["lean_height"],1,24,3);
+                        a.leanSteps=ReadRange(lean["lean_steps"],0,8,1);
+                        a.diagonal=lean["allow_diagonal_growth"].Bool();
+                        a.branchLength=ReadRange(branches["branch_length"],0,8,0);
+                        a.branchPosition=ReadRange(branches["branch_position"],1,24,2);
+                        a.branchChance=std::clamp(branches["branch_chance"].Number()/100.0,0.0,1.0);
+                        a.radius=static_cast<int>(std::clamp<int64_t>(canopy["canopy_size"].Int(3),1,5));
+                        a.branchRadius=static_cast<int>(std::clamp<int64_t>(branch["canopy_size"].Int(2),1,5));
+                        a.branchLeaf=Block(branch["leaf_block"]).value_or(f.leaf);
+                        f.acacia=a;
+                    }
                     // The vanilla dirt feature tag omits grass in the registry's tag table,
                     // but tree placement treats grass-covered soil as a suitable substrate.
                     if(std::ranges::any_of(f.ground,[](const BlockSpec& s){return std::ranges::find(s.tags,Tag::Dirt)!=s.tags.end();})) {
@@ -955,7 +977,9 @@ namespace perlite::bedrock {
                         return w.Set(q,id);
                     };
                     // Try the sampled cell, then search through open cells along the six
-                    // axes. Never cross a solid barrier or leave the replay region.
+                    // axes. The origin itself must be open or an existing multiface
+                    // block; never search out of solid rock.
+                    if(!OpenFor(w,p,true,true)&&!blocks.SameKind(w.Get(p),f.block))return false;
                     IVec3 placed=p;bool ok=place(p);
                     if(!ok){const int start=r.NextInt(6);for(int k=0;k<6&&!ok;++k){const auto d=kAllDirections[(start+k)%6];
                         for(int i=1;i<=f.searchRange;++i){auto q=p+Offset(d)*i;if(!w.Inside(q)||!OpenFor(w,q,true,true))break;
@@ -1174,6 +1198,39 @@ namespace perlite::bedrock {
                         for(int i=2;i<=h;++i)if(!soil(p+dir*i)||!replace(p+dir*i))return false;
                         w.Set(p,f.block);auto log=blocks.With(f.block,"pillar_axis",std::string(dir.x?"x":"z"));
                         for(int i=2;i<=h;++i)w.Set(p+dir*i,log);return true;
+                    }
+                    if(f.acacia){
+                        // The pack supplies lean/branch ranges and canopy radii, but
+                        // not the native selection stream. Keep this path separate
+                        // from generic and roofed trees.
+                        const auto& a=*f.acacia;
+                        const std::array<IVec3,8> dirs{{{1,0,0},{0,0,1},{-1,0,0},{0,0,-1},{1,0,1},{-1,0,1},{-1,0,-1},{1,0,-1}}};
+                        const int dir=r.NextInt(a.diagonal?8:4),leanStart=std::min(h-1,a.leanHeight.Sample(r)),steps=a.leanSteps.Sample(r);
+                        std::vector<IVec3> trunk;trunk.reserve(h);auto pos=p;
+                        for(int y=0;y<h;++y){
+                            if(y>=leanStart&&y-leanStart<steps)pos=pos+dirs[dir];
+                            auto q=IVec3{pos.x,p.y+y,pos.z};if(!replace(q))return false;trunk.push_back(q);
+                        }
+                        std::vector<IVec3> branch;
+                        if(r.NextFloat()<a.branchChance){
+                            const int bdir=(dir+1+r.NextInt(3))%4,from=std::max(0,h-1-a.branchPosition.Sample(r)),len=a.branchLength.Sample(r);
+                            auto q=trunk[from];
+                            for(int i=0;i<len;++i){q=q+dirs[bdir]+IVec3{0,1,0};if(!replace(q)){branch.clear();break;}branch.push_back(q);}
+                        }
+                        if(blocks.NameIs(w.Get(p.Down()),"minecraft:grass_block"))w.Set(p.Down(),dirt);
+                        for(auto q:trunk)w.Set(q,f.block);
+                        for(auto q:branch)w.Set(q,f.block);
+                        auto canopy=[&](IVec3 q,int radius,BlockId leaf){
+                            for(int y=0;y<=1;++y){const int rad=y?std::max(1,radius-2):radius;
+                                for(int x=-rad;x<=rad;++x)for(int z=-rad;z<=rad;++z){
+                                    if(std::abs(x)==rad&&std::abs(z)==rad&&!y)continue;
+                                    const auto at=q+IVec3{x,y,z};if(replace(at))w.Set(at,leaf);
+                                }
+                            }
+                        };
+                        canopy(trunk.back(),a.radius,f.leaf);
+                        if(!branch.empty())canopy(branch.back(),a.branchRadius,a.branchLeaf);
+                        return true;
                     }
                     // A 2x2 roofed trunk needs four supported columns. Validate before writes.
                     for(int x=0;x<f.trunkWidth;++x)for(int z=0;z<f.trunkWidth;++z){

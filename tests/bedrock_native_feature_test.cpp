@@ -52,7 +52,7 @@ int main(int argc,char** argv){
     feature("ceiling","snap_to_surface_feature",R"("feature_to_snap":"test:plant","surface":"ceiling","vertical_search_range":6)");rule("a","ceiling",2,2,"66");
     feature("attached","single_block_feature",R"("places_block":"minecraft:gold_block","may_attach_to":{"min_sides_must_attach":1,"bottom":"minecraft:stone"})");rule("b","attached",4,4,"\"query.heightmap(variable.worldx, variable.worldz)\"");
     feature("template","structure_template_feature",R"("structure_name":"test:fixture","ground_level":0,"adjustment_radius":0)");rule("c","template",6,6,"64");
-    feature("lichen","multiface_feature",R"("places_block":"minecraft:glow_lichen","can_place_on":["minecraft:stone"],"can_place_on_wall":true,"search_range":1,"chance_of_spreading":0)");rule("e","lichen",10,10,"64");
+    feature("lichen","multiface_feature",R"("places_block":"minecraft:glow_lichen","can_place_on":["minecraft:stone"],"can_place_on_wall":true,"search_range":1,"chance_of_spreading":0)");rule("e","lichen",10,10,"64");rule("e_solid","lichen",1,1,"63");
     feature("geode","geode_feature",R"("filler":"minecraft:air","inner_layer":"minecraft:amethyst_block","alternate_inner_layer":"minecraft:budding_amethyst","middle_layer":"minecraft:calcite","outer_layer":"minecraft:smooth_basalt","inner_placements":["minecraft:amethyst_cluster"],"min_outer_wall_distance":5,"max_outer_wall_distance":5,"min_distribution_points":3,"max_distribution_points":3,"min_point_offset":1,"max_point_offset":1,"max_radius":16,"generate_crack_chance":0,"noise_multiplier":0.025,"use_potential_placements_chance":1,"use_alternate_layer0_chance":0.4,"placements_require_layer0_alternate":true,"invalid_blocks_threshold":0)");rule("f","geode",0,8,"-30");
     feature("unsupported","scatter_feature",R"json("places_feature":"test:attached","iterations":"math.sin(variable.worldx)","x":0,"y":0,"z":0)json");rule("d","unsupported",12,12,"64");
     auto root=nbt::Value::Make(nbt::Compound);root.SetInt("format_version",1);root.Set("size",List(nbt::Int,{Int(2),Int(1),Int(1)}));
@@ -65,7 +65,7 @@ int main(int argc,char** argv){
         WriteFile(temp/(std::string("feature_rules/")+id+".json"),"{\"minecraft:feature_rules\":{\"description\":{\"identifier\":\"test:"+std::string(id)+"\",\"places_feature\":\"minecraft:"+name+"\"},\"conditions\":{\"placement_pass\":\"surface_pass\",\"minecraft:biome_filter\":{\"test\":\"has_biome_tag\",\"value\":\"test_biome\"}},\"distribution\":{\"iterations\":1,\"x\":"+std::to_string(x)+",\"y\":126,\"z\":12}}}");
     }
     auto pack=Pack::Load(temp.string(),error);if(!pack){std::cerr<<error;return 2;}
-    FeatureDecorator decorator(42,*pack);if(decorator.RuleCount()!=9||decorator.UnsupportedRuleCount()!=1||decorator.NativeTemplateCount()!=1){std::cerr<<"compiled "<<decorator.RuleCount()<<" rejected "<<decorator.UnsupportedRuleCount()<<" templates "<<decorator.NativeTemplateCount()<<'\n';return 3;}
+    FeatureDecorator decorator(42,*pack);if(decorator.RuleCount()!=10||decorator.UnsupportedRuleCount()!=1||decorator.NativeTemplateCount()!=1){std::cerr<<"compiled "<<decorator.RuleCount()<<" rejected "<<decorator.UnsupportedRuleCount()<<" templates "<<decorator.NativeTemplateCount()<<'\n';return 3;}
     auto stone=Blocks::Get().Id("minecraft:stone");std::array<ChunkColumn,kDecorationArea> raw;const ChunkColumn* region[kDecorationArea]{};
     for(size_t i=0;i<raw.size();++i){region[i]=&raw[i];for(int x=0;x<16;++x)for(int z=0;z<16;++z){raw[i].SetBiome(x,z,0,1);raw[i].Set(x,63,z,stone);for(int y=-40;y<=-20;++y)raw[i].Set(x,y,z,stone);}raw[i].Set(2,70,2,stone);raw[i].Set(10,64,9,stone);}
     // A water-covered dirt floor must receive the native gravel disk, while
@@ -79,6 +79,9 @@ int main(int argc,char** argv){
     auto check=[&](int x,int y,int z,std::string_view n){auto b=out.Get(x,y,z);if(!blocks.NameIs(b,n)){std::cerr<<x<<','<<y<<','<<z<<" expected "<<n<<" got "<<blocks.NameOf(b)<<'\n';return false;}return true;};
     if(!check(2,69,2,"minecraft:pale_hanging_moss")||!check(2,67,2,"minecraft:pale_hanging_moss")||!blocks.Flag(out.Get(2,67,2),"tip")||!check(4,64,4,"minecraft:gold_block")||!check(6,64,6,"minecraft:diamond_block")||!check(7,64,6,"minecraft:gold_block"))return 4;
     if(!check(10,64,10,"minecraft:glow_lichen")||blocks.Int(out.Get(10,64,10),"multi_face_direction_bits")!=16)return 5;
+    // A sample inside stone may not escape through an adjacent cave opening.
+    for(auto d:kHorizontal){const auto at=IVec3{1,63,1}+Offset(d);if(blocks.NameIs(out.Get(at.x,at.y,at.z),"minecraft:glow_lichen"))return 29;}
+    if(blocks.NameIs(out.Get(1,64,1),"minecraft:glow_lichen"))return 29;
     if(!check(12,64,3,"minecraft:gravel")||!check(14,64,3,"minecraft:gravel")||!check(12,63,3,"minecraft:stone")||!check(12,65,3,"minecraft:water"))return 11;
     for(int y=64;y<=67;++y)if(!check(4,y,12,"minecraft:oak_log"))return 12;
     if(!check(4,63,12,"minecraft:dirt"))return 13;
@@ -122,11 +125,13 @@ int main(int argc,char** argv){
     WriteFile(cavePackDir/"biomes/plains.biome.json",R"({"minecraft:biome":{"components":{"minecraft:tags":{"tags":["test_biome"]}}}})");
     WriteFile(cavePackDir/"features/marker.json",R"({"minecraft:single_block_feature":{"description":{"identifier":"test:marker"},"places_block":"minecraft:gold_block"}})");
     WriteFile(cavePackDir/"feature_rules/grass_count.json",R"json({"minecraft:feature_rules":{"description":{"identifier":"test:grass_count","places_feature":"test:marker"},"conditions":{"placement_pass":"surface_pass","minecraft:biome_filter":{"test":"has_biome_tag","value":"test_biome"}},"distribution":{"iterations":"(query.noise((variable.originx+8)/200.0,(variable.originz+8)/200.0)<-0.8)?5:10","x":0,"y":110,"z":0}}})json");
+    WriteFile(cavePackDir/"features/acacia.json",R"({"minecraft:tree_feature":{"description":{"identifier":"test:acacia"},"acacia_trunk":{"trunk_height":{"base":5},"trunk_block":"minecraft:acacia_log","trunk_lean":{"lean_height":2,"lean_steps":1,"allow_diagonal_growth":false},"branches":{"branch_chance":100,"branch_length":2,"branch_position":2,"branch_canopy":{"acacia_canopy":{"canopy_size":2,"leaf_block":"minecraft:acacia_leaves"}}}},"acacia_canopy":{"canopy_size":3,"leaf_block":"minecraft:acacia_leaves"},"may_grow_on":["minecraft:grass_block"],"may_replace":["minecraft:air","minecraft:acacia_leaves"]}})");
+    WriteFile(cavePackDir/"feature_rules/acacia.json",R"({"minecraft:feature_rules":{"description":{"identifier":"test:acacia","places_feature":"test:acacia"},"conditions":{"placement_pass":"surface_pass","minecraft:biome_filter":{"test":"has_biome_tag","value":"test_biome"}},"distribution":{"iterations":1,"x":8,"y":64,"z":8}}})");
     WriteFile(cavePackDir/"feature_rules/solid_dripstone.json",R"({"minecraft:feature_rules":{"description":{"identifier":"test:solid_dripstone","places_feature":"minecraft:large_dripstone_feature"},"conditions":{"placement_pass":"surface_pass","minecraft:biome_filter":{"test":"has_biome_tag","value":"test_biome"}},"distribution":{"iterations":1,"x":8,"y":-5,"z":8}}})");
     auto cavePack=Pack::Load(cavePackDir.string(),error);
     if(!cavePack){std::cerr<<error<<'\n';return 24;}
     FeatureDecorator caves(42,*cavePack);
-    if(caves.RuleCount()!=2||caves.UnsupportedRuleCount()!=0)return 25;
+    if(caves.RuleCount()!=3||caves.UnsupportedRuleCount()!=0)return 25;
     std::array<ChunkColumn,kDecorationArea> caveRaw;
     const ChunkColumn* caveRegion[kDecorationArea]{};
     for(size_t i=0;i<caveRaw.size();++i){
@@ -135,6 +140,7 @@ int main(int argc,char** argv){
             caveRaw[i].SetBiome(x,z,0,1);
             caveRaw[i].Set(x,-20,z,stone);
             caveRaw[i].Set(x,10,z,stone);
+            caveRaw[i].Set(x,63,z,blocks.Id("minecraft:grass_block"));
         }
     }
     auto caveOut=caveRaw[DecorationSlot(0,0)].Clone();
@@ -148,6 +154,14 @@ int main(int argc,char** argv){
         if(blocks.NameIs(b,"minecraft:pointed_dripstone"))return 27;
     }
     if(solidDripstone<1)return 28;
+    int acaciaLogs=0,acaciaLeaves=0,leaned=0;
+    for(int x=0;x<16;++x)for(int z=0;z<16;++z)for(int y=64;y<=74;++y){
+        const auto b=caveOut.Get(x,y,z);if(b!=caveRepeat.Get(x,y,z))return 30;
+        if(blocks.NameIs(b,"minecraft:acacia_log")){++acaciaLogs;if(x!=8||z!=8)++leaned;}
+        if(blocks.NameIs(b,"minecraft:acacia_leaves"))++acaciaLeaves;
+    }
+    if(acaciaLogs!=7||leaned<3||acaciaLeaves<20||!blocks.NameIs(caveOut.Get(8,63,8),"minecraft:dirt")){std::cerr<<"Acacia geometry: "<<acaciaLogs<<" logs, "<<leaned<<" leaned, "<<acaciaLeaves<<" leaves\n";return 31;}
+    std::cout<<"Acacia lean, branch and canopy replay passed\n";
     std::cout<<"Solid cave formations, plains noise iteration expression, deterministic replay passed ("<<solidDripstone<<" solid blocks)\n";
     std::cout<<"Ore exposure RNG, trees, aquatic plants, structure fluid layers, native structure palette, heightmap, attachments, ceiling growth, multiface, geode, underwater sediment, rotation and unsupported expression rejection passed\n";return 0;
 }

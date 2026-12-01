@@ -24,6 +24,7 @@ namespace perlite {
 
     void Session::SwitchDimension(int to, double x, double y, double z) {
         StopBreaking();
+        StopUsing();
         SetSprinting(false);
         lastMoveX = x;
         lastMoveZ = z;

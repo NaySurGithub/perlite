@@ -312,9 +312,23 @@ namespace perlite {
 
     // Empty buckets take a source block the player looks at; full ones pour it out.
     bool Server::UseBucket(Session& by, const std::string& item, bool clicked, int x, int y, int z, int face) {
+        if (by.Dead() || by.Visitor() || by.Spectator() || by.GameMode() == 2 ||
+            by.Inventory().Held().Empty()) return false;
+        const auto* heldItem = BlockCatalog::Instance().ItemById(by.Inventory().Held().networkId);
+        if (!heldItem || heldItem->name != item) return false;
+        const bool fish = item == "minecraft:cod_bucket" || item == "minecraft:salmon_bucket" ||
+            item == "minecraft:pufferfish_bucket" || item == "minecraft:tropical_fish_bucket" ||
+            item == "minecraft:tropicalfish_bucket" || item == "minecraft:axolotl_bucket" || item == "minecraft:tadpole_bucket";
+        if (item != "minecraft:bucket" && item != "minecraft:water_bucket" && item != "minecraft:lava_bucket" && !fish)
+            return false;
+        if (!BlockCatalog::Instance().ItemByName("minecraft:bucket") ||
+            !BlockCatalog::Instance().ItemByName("minecraft:water_bucket") ||
+            !BlockCatalog::Instance().ItemByName("minecraft:lava_bucket")) return false;
         const int dim = by.DimensionId();
         ChunkManager& world = World(dim);
         const DimensionRange range = RangeOf(dim);
+        if (clicked && (face < 0 || face > 5 || !by.InReach(x, y, z) || y < range.minY || y > range.MaxY() ||
+                        !world.Peek({x >> 4, z >> 4}))) return false;
         const auto takeHeld = [&](const char* into) {
             if (by.Creative())
                 return;
@@ -326,7 +340,6 @@ namespace perlite {
                 held = by.Inventory().MakeStack(next->networkId, 1);
             } else {
                 held.count = static_cast<uint16_t>(held.count - 1);
-                held.stackId = by.Inventory().NewStackId();
                 if (by.Inventory().Give(next->networkId, 1) > 0) {
                     ItemStack spill = by.Inventory().MakeStack(next->networkId, 1);
                     DropFromPlayer(by, spill);
@@ -378,7 +391,7 @@ namespace perlite {
         static constexpr int kOffset[6][3] = {{0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}};
         // Water poured on a block that can hold it waterlogs that block.
         const uint16_t target = world.GetBlock(x, y, z);
-        if (water && target != BlockRegistry::kAir && waterlog::Holds(target) && world.GetLiquid(x, y, z) == BlockRegistry::kAir &&
+        if (water && !fish && target != BlockRegistry::kAir && waterlog::Holds(target) && world.GetLiquid(x, y, z) == BlockRegistry::kAir &&
             dim != kNether) {
             SetLiquidAt(dim, x, y, z, waterlog::Water());
             FluidNeighbourChanged(dim, x, y, z);
@@ -390,18 +403,18 @@ namespace perlite {
             const FluidInfo f = FluidOf(there);
             if (!(f.kind != kNone || Washable(there)))
                 return false;
+            // Spawn the released mob before changing the bucket or world. A failed
+            // or plugin-cancelled spawn must not silently destroy the animal.
+            if (fish) {
+                std::string mob = item.substr(0, item.size() - 7);
+                if (mob == "minecraft:tropical_fish") mob = "minecraft:tropicalfish";
+                if (!MobsIn(dim).Spawn(mob, tx + 0.5, ty, tz + 0.5, true)) return false;
+            }
             if (water && dim == kNether) {
                 sound("Fizz", tx, ty, tz); // water boils away in the nether
             } else {
                 ApplyBlock(dim, tx, ty, tz, FluidBlock(lava ? kLava : kWater, 0));
                 sound(lava ? "BucketEmptyLava" : "BucketEmptyWater", tx, ty, tz);
-            }
-            // A bucket of fish lets the fish go.
-            if (item.ends_with("_bucket") && item != "minecraft:water_bucket" && item != "minecraft:lava_bucket") {
-                std::string mob = item.substr(0, item.size() - 7);
-                if (mob == "minecraft:tropical_fish")
-                    mob = "minecraft:tropicalfish";
-                MobsIn(dim).Spawn(mob, tx + 0.5, ty, tz + 0.5, true);
             }
         }
         takeHeld("minecraft:bucket");

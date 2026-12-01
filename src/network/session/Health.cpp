@@ -643,7 +643,8 @@ namespace perlite {
             EnvironmentTick();
             if (useTicks >= 0) {
                 const ItemStack& usedNow = useOff ? inventory.offhand : inventory.MainHeld();
-                if (inventory.selected != useSlot || usedNow.networkId != useItem) {
+                if (inventory.selected != useSlot || usedNow.Empty() || usedNow.networkId != useItem ||
+                    usedNow.stackId != useStackId || usedNow.meta != useMeta) {
                     StopUsing();
                 } else {
                     useTicks++;

@@ -26,6 +26,7 @@
 #include <thread>
 #include <random>
 #include <set>
+#include <span>
 #include <tuple>
 #include <mutex>
 #include <unordered_map>
@@ -36,6 +37,12 @@ namespace perlite {
     class DragonFight;
 
     struct CatalogItem;
+
+    struct BlockPlacementPreview {
+        int x, y, z;
+        uint16_t block;
+        bool water;
+    };
 
     struct PortalFrame {
         int dimension = 0;
@@ -166,7 +173,7 @@ namespace perlite {
         bool UseBucket(Session& by, const std::string& item, bool clicked, int x, int y, int z, int face);
         void BreakPartner(int dimension, int x, int y, int z, uint16_t broken);
         void SendBlockTo(Session& to, int x, int y, int z);
-        void DropFromPlayer(Session& by, const ItemStack& stack);
+        void DropFromPlayer(Session& by, const ItemStack& stack, bool checkHook = true);
         void SpawnItem(const ItemStack& stack, double x, double y, double z, double vx, double vy, double vz,
                        int pickupDelay, int dimension = kOverworld, bool fromFishing = false);
         const std::vector<ItemEntity>& Items() const { return itemEntities; }
@@ -430,7 +437,8 @@ namespace perlite {
         // when that block goes; a change queues its neighbours for the check at the next tick.
         void QueueSupportChecks(int dimension, int x, int y, int z);
         void TickSupport();
-        bool StillSupported(int dimension, int x, int y, int z, uint16_t block);
+        bool StillSupported(int dimension, int x, int y, int z, uint16_t block,
+                            std::span<const BlockPlacementPreview> preview = {});
         struct SupportCheck {
             int dimension, x, y, z;
         };

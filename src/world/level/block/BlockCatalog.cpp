@@ -114,6 +114,34 @@ namespace perlite {
         return item.blockHash;
     }
 
+    uint16_t BlockCatalog::PlacementBlockForItem(const CatalogItem& item, uint16_t meta) const {
+        const std::string& name = item.name;
+        // Harvested wheat and beetroot are items, not their growing crop blocks.
+        if (name == "minecraft:wheat" || name == "minecraft:beetroot") return BlockRegistry::kAir;
+        static const std::unordered_map<std::string, std::string> placed = {
+            {"minecraft:wheat_seeds", "minecraft:wheat"},
+            {"minecraft:beetroot_seeds", "minecraft:beetroot"},
+            {"minecraft:carrot", "minecraft:carrots"}, {"minecraft:potato", "minecraft:potatoes"},
+            {"minecraft:melon_seeds", "minecraft:melon_stem"}, {"minecraft:pumpkin_seeds", "minecraft:pumpkin_stem"},
+            {"minecraft:torchflower_seeds", "minecraft:torchflower_crop"}, {"minecraft:pitcher_pod", "minecraft:pitcher_crop"},
+            {"minecraft:sweet_berries", "minecraft:sweet_berry_bush"},
+            {"minecraft:redstone", "minecraft:redstone_wire"}, {"minecraft:sugar_cane", "minecraft:reeds"},
+            {"minecraft:repeater", "minecraft:unpowered_repeater"}, {"minecraft:comparator", "minecraft:unpowered_comparator"},
+            {"minecraft:string", "minecraft:trip_wire"}, {"minecraft:cocoa_beans", "minecraft:cocoa"},
+            {"minecraft:oak_sign", "minecraft:standing_sign"}, {"minecraft:dark_oak_sign", "minecraft:darkoak_standing_sign"}
+        };
+        auto known = [&](const std::string& block) -> uint16_t {
+            const auto it = defaultByName.find(block);
+            return it == defaultByName.end() ? BlockRegistry::kAir : RegistryId(it->second);
+        };
+        if (const auto it = placed.find(name); it != placed.end()) return known(it->second);
+        if (name.ends_with("_sign") && !name.ends_with("_hanging_sign") && !name.ends_with("_standing_sign") &&
+            !name.ends_with("_wall_sign")) {
+            if (auto id = known(name.substr(0, name.size()-5) + "_standing_sign"); id != BlockRegistry::kAir) return id;
+        }
+        return item.block ? RegistryId(BlockHashForItem(item, meta)) : BlockRegistry::kAir;
+    }
+
     uint16_t BlockCatalog::RegistryId(int32_t hash) const {
         const auto it = states.find(hash);
         if (it == states.end())

@@ -89,6 +89,7 @@ namespace perlite {
         creative = mode == 1;
         SetSprinting(sprinting);
         StopBreaking();
+        StopUsing();
         if (state != State::InGame)
             return;
         if (old != mode)

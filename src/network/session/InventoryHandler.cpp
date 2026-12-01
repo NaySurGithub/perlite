@@ -33,6 +33,27 @@ namespace perlite {
         Send(p);
     }
 
+    void Session::SendHeldSlot() {
+        if (!inventory.offActive) {
+            SendSlot(inventory.selected);
+            return;
+        }
+        proto::InventorySlotPacket p;
+        p.windowId = proto::WindowIDVarint::Offhand;
+        p.slot = 0;
+        p.container.emplace().containerId = proto::ContainerSlotType::Offhand;
+        p.item = ToWire(inventory.offhand);
+        Send(p);
+    }
+
+    void Session::SelectHotbar(int slot) {
+        if (slot < 0 || slot >= PlayerInventory::kHotbar || slot == inventory.selected) return;
+        StopUsing();
+        if (shieldUp) { shieldUp = false; dataDirty = true; }
+        StopBreaking();
+        inventory.selected = slot;
+    }
+
     void Session::SendHeldSelection() {
         proto::MobEquipmentPacket m;
         m.runtimeEntityId = runtimeId;
@@ -56,16 +77,35 @@ namespace perlite {
         bool containerChanged = false;
         bool inventoryRefresh = false;
         for (const proto::ItemStackRequest& r : requests) {
+            const auto cached = std::ranges::find_if(recentStackResponses, [&](const auto& old) {
+                return r.requestId < 0 && old.requestId == r.requestId;
+            });
+            if (cached != recentStackResponses.end()) {
+                reply.responses.push_back(*cached);
+                inventoryRefresh = true;
+                continue;
+            }
             if (dead || gameMode == 6 || isVisitor) {
                 reply.responses.push_back(MakeResponse(inventory, r.requestId, RequestResult{}));
+                inventoryRefresh = true;
                 continue;
             }
             const bool furnace = inventory.containerKind >= 2 && inventory.container.size() == 3;
             const ItemStack smelted = furnace ? inventory.container[2] : ItemStack{};
             inventory.levels = xpLevel;
             const ItemStack enchantBefore = inventory.craft[14];
-            const RequestResult result = ApplyStackRequest(inventory, r, creative);
-            if (result.ok && result.inventoryRefresh) inventoryRefresh = true;
+            PlayerInventory staged = inventory;
+            RequestResult result = ApplyStackRequest(staged, r, creative);
+            if (result.ok) {
+                for (size_t i = 0; i < result.explicitDrops; ++i) {
+                    if (server.HookItemDrop(*this, result.dropped[i])) {
+                        result = RequestResult{};
+                        break;
+                    }
+                }
+                if (result.ok) inventory = std::move(staged);
+            }
+            if (!result.ok || result.inventoryRefresh) inventoryRefresh = true;
             if (result.ok && result.levelsSpent > 0)
                 AddLevels(-result.levelsSpent);
             if (result.ok && result.enchanted)
@@ -108,6 +148,10 @@ namespace perlite {
                         container != proto::ContainerSlotType::CraftingInput)
                         containerChanged = true;
             reply.responses.push_back(MakeResponse(inventory, r.requestId, result));
+            if (r.requestId < 0) {
+                if (recentStackResponses.size() >= 64) recentStackResponses.erase(recentStackResponses.begin());
+                recentStackResponses.push_back(reply.responses.back());
+            }
             if (result.ok)
                 for (const auto& [container, slot] : result.touched)
                     if (container == proto::ContainerSlotType::Armor) {
@@ -115,8 +159,8 @@ namespace perlite {
                         break;
                     }
             if (result.ok)
-                for (const ItemStack& thrown : result.dropped)
-                    server.DropFromPlayer(*this, thrown);
+                for (size_t i = 0; i < result.dropped.size(); ++i)
+                    server.DropFromPlayer(*this, result.dropped[i], i >= result.explicitDrops);
         }
         if (armorChanged)
             server.BroadcastArmor(*this);
@@ -131,13 +175,8 @@ namespace perlite {
         proto::MobEquipmentPacket m;
         if (!Decode(body, m) || state != State::InGame)
             return;
-        if (m.selectedSlot < PlayerInventory::kHotbar) {
-            if (inventory.selected != m.selectedSlot) {
-                StopUsing();
-                StopBreaking();
-            }
-            inventory.selected = m.selectedSlot;
-        }
+        if (m.windowId == proto::WindowID::Inventory)
+            SelectHotbar(m.selectedSlot);
     }
 
     void Session::OnContainerClose(std::span<const uint8_t> body) {
@@ -158,8 +197,8 @@ namespace perlite {
         if (!Decode(body, p) || state != State::InGame || !InReach(p.x, p.y, p.z))
             return;
         std::string blockName;
-        if (server.GetBlock(p.x, p.y, p.z, blockName) != perlin::abi::Status::Ok)
-            return;
+        if (!server.World(dimension).Peek({p.x >> 4, p.z >> 4})) return;
+        blockName = BlockRegistry::Instance().Name(server.BlockAt(dimension, p.x, p.y, p.z));
         const CatalogItem* item = BlockCatalog::Instance().ItemByName(blockName);
         if (!item)
             return;
@@ -180,31 +219,34 @@ namespace perlite {
         }
         if (slot < 0)
             return;
-        inventory.selected = slot;
+        SelectHotbar(slot);
         SendHeldSelection();
     }
 
     Session::HandScope::HandScope(Session& s, bool off)
-        : self(s), was(s.inventory.offActive), on(off && !s.inventory.offhand.Empty()) {
+        : self(s), was(s.inventory.offActive), on(off) {
         self.inventory.offActive = on;
     }
 
     Session::HandScope::~HandScope() {
         self.inventory.offActive = was;
-        if (on && !was)
-            self.SendInventory();
+        // Updates use SendHeldSlot while the correct hand is active. Do not resend
+        // the entire inventory for every offhand action (including empty-hand use).
     }
 
     void Session::SwapOffhand() {
-        if (isVisitor || gameMode == 6)
+        if (isVisitor || gameMode == 6 || dead || awaitingDimensionAck)
             return;
+        StopUsing();
+        if (shieldUp) { shieldUp = false; dataDirty = true; }
+        StopBreaking();
         std::swap(inventory.main[static_cast<size_t>(inventory.selected)], inventory.offhand);
         SendInventory();
         server.BroadcastArmor(*this);
     }
 
     bool Session::EquipHeldArmor() {
-        ItemStack& held = inventory.main[static_cast<size_t>(inventory.selected)];
+        ItemStack& held = inventory.HeldRef();
         if (held.Empty() || held.count != 1)
             return false;
         const int slot = ArmorSlotFor(held.networkId);
@@ -218,7 +260,7 @@ namespace perlite {
         if (!held.Empty())
             held.stackId = inventory.NewStackId();
         inventory.armor[static_cast<size_t>(slot)].stackId = inventory.NewStackId();
-        SendSlot(inventory.selected);
+        SendHeldSlot();
         proto::InventorySlotPacket p;
         p.windowId = proto::WindowIDVarint::Armor;
         p.slot = static_cast<uint32_t>(slot);

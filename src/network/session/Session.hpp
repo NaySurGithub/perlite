@@ -202,6 +202,7 @@ namespace perlite {
         void SwapOffhand();
         const ItemStack& LastAttackItem() const { return lastAttackItem; }
         void SendSlot(int slot);
+        void SendHeldSlot();
         void SendHeldSelection();
         void CorrectBlock(int x, int y, int z);
         bool InReach(int x, int y, int z) const;
@@ -265,6 +266,8 @@ namespace perlite {
         void OnStackRequest(std::span<const uint8_t> body);
         void HandleStackRequests(std::span<const proto2225::ItemStackRequest> requests);
         void HandleItemUse(const proto2225::TransactionUseItem& use);
+        void CorrectItemUse(const proto2225::TransactionUseItem& use);
+        void SelectHotbar(int slot);
         void OnMobEquipment(std::span<const uint8_t> body);
         void OnTransaction(std::span<const uint8_t> body);
         void OnPlayerAction(std::span<const uint8_t> body);
@@ -368,6 +371,8 @@ namespace perlite {
         uint64_t pearlReadyAt = 0;
         int useSlot = -1;
         int16_t useItem = 0;
+        int32_t useStackId = 0;
+        uint16_t useMeta = 0;
         struct HandScope {
             HandScope(Session& s, bool off);
             ~HandScope();
@@ -414,6 +419,9 @@ namespace perlite {
 
         double posX = 0.5, posY = 0, posZ = 0.5;
         uint64_t inputTick = 0;
+        // Last accepted nonzero movement/action tick; zero is used by legacy test clients.
+        uint64_t lastAuthInputTick = 0;
+        std::vector<proto2225::ItemStackResponsesEntry> recentStackResponses;
         int dimension = kOverworld;
         bool awaitingDimensionAck = false;
         std::chrono::steady_clock::time_point dimensionChangedAt;

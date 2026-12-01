@@ -381,6 +381,8 @@ namespace perlite {
     }
 
     bool ChunkManager::SetBlock(int x, int y, int z, uint16_t block) {
+        const auto range = RangeOf(dimension);
+        if (y < range.minY || y > range.MaxY()) return false;
         const auto it = chunks.find({x >> 4, z >> 4});
         if (it == chunks.end())
             return false;
@@ -397,6 +399,8 @@ namespace perlite {
     }
 
     bool ChunkManager::SetLiquid(int x, int y, int z, uint16_t block) {
+        const auto range = RangeOf(dimension);
+        if (y < range.minY || y > range.MaxY()) return false;
         const auto it = chunks.find({x >> 4, z >> 4});
         if (it == chunks.end())
             return false;

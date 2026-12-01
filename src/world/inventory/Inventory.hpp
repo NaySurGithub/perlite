@@ -84,6 +84,8 @@ namespace perlite {
         int Give(int16_t networkId, int count);
         int Give(const ItemStack& stack);
         bool TakeHeld(int count);
+        // Check the stack captured by a client action, without trusting its item data.
+        bool MatchesHeld(const proto2225::ItemV4& quoted) const;
         int32_t NewStackId() { return nextStackId++; }
 
     private:
@@ -94,6 +96,7 @@ namespace perlite {
         bool ok = false;
         std::vector<std::pair<proto2225::ContainerSlotType, int>> touched;
         std::vector<ItemStack> dropped;
+        size_t explicitDrops = 0; // initial dropped entries represent player-requested drops
         int levelsSpent = 0;
         bool enchanted = false;
         bool inventoryRefresh = false;

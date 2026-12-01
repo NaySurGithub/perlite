@@ -56,6 +56,9 @@ namespace perlite {
         uint32_t CreativeEntryOf(int16_t networkId, std::optional<uint16_t> meta = std::nullopt) const;
         // Legacy catalog aux values select particular block states (e.g. mushroom faces).
         int32_t BlockHashForItem(const CatalogItem& item, uint16_t meta) const;
+        // Some item identifiers have a different block identifier (seeds, signs, redstone).
+        // This is a world placement lookup, not the item packet block-runtime field.
+        uint16_t PlacementBlockForItem(const CatalogItem& item, uint16_t meta) const;
 
         uint16_t DefaultBlock(const std::string& name) const;
         uint16_t Resolve(std::string_view state) const;
