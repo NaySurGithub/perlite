@@ -271,7 +271,7 @@ int main() {
         CHECK(counts==expectedCounts);
         auto it=actual.begin();
         for(const auto& observation:expected) {
-            it=std::find(it,actual.end(),observation);
+            it=std::find_if(it,actual.end(),[&](const Origin& candidate){ return candidate == observation; });
             CHECK(it!=actual.end());++it;++checked;
         }
     }

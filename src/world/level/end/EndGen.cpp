@@ -42,6 +42,7 @@ namespace perlite::theend {
             const ChunkColumn* const* region;
             ChunkColumn& out;
             std::map<std::array<int,3>,uint16_t> overlay;
+            std::vector<std::array<int,3>> chorusPositions;
             uint16_t Get(int x, int y, int z) const {
                 if (y < 0 || y >= 256) return 0;
                 if (auto it = overlay.find({x,y,z}); it != overlay.end()) return it->second;
@@ -61,6 +62,34 @@ namespace perlite::theend {
                     overlay[{x,y,z}] = block;
             }
             bool Empty(int x, int y, int z) const { return Get(x, y, z) == BlockRegistry::kAir; }
+            void SetChorus(int x, int y, int z) {
+                static const uint16_t plant = Block("minecraft:chorus_plant");
+                Set(x, y, z, plant);
+                if ((x >> 4) == chunkX && (z >> 4) == chunkZ && y >= 0 && y < 256)
+                    chorusPositions.push_back({x, y, z});
+            }
+
+            void ConnectChorus() {
+                static const uint16_t plant = Block("minecraft:chorus_plant");
+                auto& registry = BlockRegistry::Instance();
+                const auto connects = [&](int x, int y, int z) {
+                    const auto id = Get(x, y, z);
+                    if (id == BlockRegistry::kAir) return false;
+                    const auto name = registry.Name(id);
+                    return name == "minecraft:chorus_plant" || name == "minecraft:chorus_flower";
+                };
+                for (const auto& [x, y, z] : chorusPositions) {
+                    if (Get(x, y, z) != plant) continue;
+                    Set(x, y, z, registry.Intern("minecraft:chorus_plant", {
+                        {"minecraft:connection_down", connects(x, y - 1, z)},
+                        {"minecraft:connection_east", connects(x + 1, y, z)},
+                        {"minecraft:connection_north", connects(x, y, z - 1)},
+                        {"minecraft:connection_south", connects(x, y, z + 1)},
+                        {"minecraft:connection_up", connects(x, y + 1, z)},
+                        {"minecraft:connection_west", connects(x - 1, y, z)},
+                    }));
+                }
+            }
             // The highest non-air block + 1 (the motion-blocking heightmap of the end's terrain).
             int Top(int x, int z) const {
                 for (int y = 255; y >= 0; y--)
@@ -81,7 +110,6 @@ namespace perlite::theend {
 
         // ChorusFlowerBlock.growTreeRecursive.
         void GrowChorus(View& v, int bx, int by, int bz, bedrock::MersenneTwister& random, int ox, int oz, int reach, int depth) {
-            static const uint16_t plant = Block("minecraft:chorus_plant");
             static const uint16_t flower =
                 BlockCatalog::Instance().Resolve("minecraft:chorus_flower[age=5]") != BlockRegistry::kAir
                     ? BlockCatalog::Instance().Resolve("minecraft:chorus_flower[age=5]")
@@ -92,8 +120,7 @@ namespace perlite::theend {
             for (int j = 0; j < height; j++) {
                 if (!AllNeighboursEmpty(v, bx, by + j + 1, bz, -1))
                     return;
-                v.Set(bx, by + j + 1, bz, plant);
-                v.Set(bx, by + j, bz, plant);
+                v.SetChorus(bx, by + j + 1, bz);
             }
             bool branched = false;
             if (depth < 4) {
@@ -106,8 +133,7 @@ namespace perlite::theend {
                     if (std::abs(nx - ox) < reach && std::abs(nz - oz) < reach && v.Empty(nx, ny, nz) && v.Empty(nx, ny - 1, nz) &&
                         AllNeighboursEmpty(v, nx, ny, nz, (d + 2) % 4)) {
                         branched = true;
-                        v.Set(nx, ny, nz, plant);
-                        v.Set(nx - kHorizontal[d][0], ny, nz - kHorizontal[d][1], plant);
+                        v.SetChorus(nx, ny, nz);
                         GrowChorus(v, nx, ny, nz, random, ox, oz, reach, depth + 1);
                     }
                 }
@@ -212,9 +238,8 @@ namespace perlite::theend {
 
     void Decorate(int64_t seed, int chunkX, int chunkZ, const ChunkColumn* const region[], ChunkColumn& out,
                   const vanilla::LegacyEndDensity& density) {
-        View view{chunkX, chunkZ, region, out, {}};
+        View view{chunkX, chunkZ, region, out, {}, {}};
         static const uint16_t endStone = Block("minecraft:end_stone");
-        static const uint16_t plant = Block("minecraft:chorus_plant");
         const uint32_t levelSeed = static_cast<uint32_t>(seed);
         const auto multipliers = bedrock::LargeFeatureMultipliers(levelSeed);
         // Origins span [8,23] in each source chunk. Include every adjacent
@@ -224,6 +249,8 @@ namespace perlite::theend {
             if (int64_t(cx)*cx + int64_t(cz)*cz <= 4096) continue;
             const float h = density.IslandHeight(cx*2+1,cz*2+1);
             bedrock::MersenneTwister r(bedrock::DecorationSeed(levelSeed,multipliers,cx,cz));
+            // The vanilla pre-decoration pass advances the source stream before the island/chorus pass.
+            r.NextU32();
             const int minX = cx*16, minZ = cz*16;
             if (h < -20.0f && r.NextInt(14) == 0) {
                 const int x = minX+8+r.NextInt(16), y=55+r.NextInt(16), z=minZ+8+r.NextInt(16);
@@ -246,11 +273,12 @@ namespace perlite::theend {
                     const int x=minX+8+r.NextInt(16), z=minZ+8+r.NextInt(16);
                     const int y=view.Top(x,z);
                     if (y<=0 || !view.Empty(x,y,z) || view.Get(x,y-1,z)!=endStone) continue;
-                    view.Set(x,y,z,plant);
+                    view.SetChorus(x,y,z);
                     GrowChorus(view,x,y,z,r,x,z,8,0);
                 }
             }
         }
+        view.ConnectChorus();
         // The pillars are fixed shapes: whatever part of them falls in this chunk.
         if (std::abs(chunkX) <= 4 && std::abs(chunkZ) <= 4)
             PlaceSpikes(seed, chunkX, chunkZ, out);
