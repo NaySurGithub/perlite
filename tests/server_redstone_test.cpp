@@ -174,6 +174,21 @@ int main(int argc,char** argv) {
     int primed=0;a.primeTnt=[&](Pos p){CHECK(p==at(20));++primed;return true;};
     set(at(20),named("tnt"));set(at(21),named("redstone_block"));r.Tick(484,a);r.Tick(485,a);
     CHECK(primed==1);CHECK(world[at(20)]==0);
+    // Wind impacts use the same authoritative block-state transitions as manual controls.
+    r.Clear();world.clear();
+    set(at(0),wood);set(at(0,7),bit(wood,"upper_block_bit",true));
+    set(at(5),iron);set(at(5,7),bit(iron,"upper_block_bit",true));
+    CHECK(!r.WindUse(at(0,7),490,a));
+    CHECK(r.WindUse(at(0),490,a));CHECK(num(at(0),"open_bit")==1);
+    CHECK(r.WindUse(at(0),491,a));CHECK(num(at(0),"open_bit")==0);
+    CHECK(!r.WindUse(at(5),491,a));CHECK(num(at(5),"open_bit")==0);
+    set(at(1,7),named("redstone_block"));CHECK(!r.WindUse(at(0),492,a));
+    set(at(10),bit(named("candle"),"lit",true));
+    CHECK(r.WindUse(at(10),492,a));CHECK(num(at(10),"lit")==0);
+    CHECK(!r.WindUse(at(10),493,a));
+    set(at(12),named("lever"));CHECK(r.WindUse(at(12),494,a));CHECK(num(at(12),"open_bit")==1);
+    set(at(14),named("stone_button"));CHECK(r.WindUse(at(14),495,a));CHECK(num(at(14),"button_pressed_bit")==1);
+    r.Tick(515,a);CHECK(num(at(14),"button_pressed_bit")==0);
     // PistonArm stable NBT follows the actual BDS block-entity record. Exercise
     // a head across a chunk boundary, rather than relying on local x/z wrapping.
     ChunkColumn col;auto base=state("sticky_piston",{{"facing_direction",int32_t(4)}});

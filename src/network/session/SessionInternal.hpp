@@ -317,6 +317,8 @@ namespace perlite {
             out.push_back(FloatEntry(proto::MetadataDictionaryEntryKey::Scale, body.scale));
             out.push_back(FloatEntry(proto::MetadataDictionaryEntryKey::BoundingboxWidth, body.width));
             out.push_back(FloatEntry(proto::MetadataDictionaryEntryKey::BoundingboxHeight, body.height));
+            if (mob.kind == actorkind::Projectile && (mob.shot == projectile::Arrow || mob.shot == projectile::SplashPotion || mob.shot == projectile::LingeringPotion))
+                out.push_back(IntEntry(proto::MetadataDictionaryEntryKey::PotionAuxValue, mob.pickupMeta));
             if (mob.variant >= 0)
                 out.push_back(IntEntry(proto::MetadataDictionaryEntryKey::Variant, mob.variant));
             if (mob.color >= 0) {

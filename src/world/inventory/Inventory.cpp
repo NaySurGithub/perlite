@@ -110,14 +110,22 @@ namespace perlite {
         case Container::Cursor:
             return &cursor;
         case Container::CreativeOutput:
-        case Container::CraftingOutput:
-        case Container::SmithingTableResult:
-        case Container::StonecutterResult:
-        case Container::AnvilResult:
-        case Container::GrindstoneResult:
-        case Container::LoomResult:
-        case Container::CartographyResult:
             return &output;
+        case Container::CraftingOutput:
+            // Enchanting uses the common UI result in the stack-request protocol.
+            return containerKind == -1 || containerKind == 5 || containerKind == 12 ? &output : nullptr;
+        case Container::SmithingTableResult:
+            return containerKind == 7 ? &output : nullptr;
+        case Container::StonecutterResult:
+            return containerKind == 6 ? &output : nullptr;
+        case Container::AnvilResult:
+            return containerKind == 11 ? &output : nullptr;
+        case Container::GrindstoneResult:
+            return containerKind == 8 ? &output : nullptr;
+        case Container::LoomResult:
+            return containerKind == 9 ? &output : nullptr;
+        case Container::CartographyResult:
+            return containerKind == 10 ? &output : nullptr;
         case Container::CraftingInput:
             return (containerKind == -1 && slot >= 28 && slot <= 31) || (containerKind == 5 && slot >= 32 && slot <= 40)
                 ? &craft[static_cast<size_t>(slot)] : nullptr;
@@ -255,6 +263,17 @@ namespace perlite {
         else if (s.stackId <= 0)
             s.stackId = NewStackId();
         return true;
+    }
+
+    bool PlayerInventory::ConsumeHeldTotem() {
+        const auto* def = BlockCatalog::Instance().ItemByName("minecraft:totem_of_undying");
+        if (!def) return false;
+        for (ItemStack* hand : {&main[static_cast<size_t>(selected)], &offhand}) {
+            if (hand->Empty() || hand->networkId != def->networkId) continue;
+            if (--hand->count == 0) *hand = {};
+            return true;
+        }
+        return false;
     }
 
     bool PlayerInventory::MatchesHeld(const proto::ItemV4& quoted) const {
@@ -445,7 +464,10 @@ namespace perlite {
 
     namespace {
         bool StackIdMatches(const ItemStack& s, int32_t quoted) {
-            return quoted < 0 || s.Empty() || quoted == 0 || quoted == s.stackId;
+            // Negative IDs refer to client-predicted stacks in a compound request;
+            // zero is accepted for older synthetic requests. A positive ID must name
+            // the actual live stack, including when the server slot is now empty.
+            return quoted <= 0 || (!s.Empty() && quoted == s.stackId);
         }
 
         bool Move(ItemStack& src, ItemStack& dst, int count) {
@@ -473,9 +495,11 @@ namespace perlite {
         RequestResult result;
         PlayerInventory work = inv;
         std::vector<std::pair<Container, int>> touched;
+        std::vector<int> minedSlots;
         const CraftRecipe* crafted = nullptr;
         int craftTimes = 0;
         bool produced = false, autoCraft = false, stationRecipe = false;
+        Container producedType = Container::CraftingOutput;
         std::array<ItemStack, 54> craftAtRecipe{};
         struct Used { Container type; int slot; ItemStack item; int count; };
         std::vector<Used> consumed;
@@ -525,6 +549,8 @@ namespace perlite {
                     !StackIdMatches(*dst, a.destination.stackId))
                     return result;
                 if (bound(a.source.slotType.containerId,*src))return result;
+                if (outputContainer(a.source.slotType.containerId) &&
+                    (!produced || a.source.slotType.containerId != producedType)) return result;
                 if (a.destination.slotType.containerId == Container::FurnaceOutput || outputContainer(a.destination.slotType.containerId))
                     return result;
                 if (work.containerKind == container::Shulker &&
@@ -580,6 +606,8 @@ namespace perlite {
                     a.count == 0)
                     return result;
                 if(bound(a.source.slotType.containerId,*src))return result;
+                if (outputContainer(a.source.slotType.containerId) &&
+                    (!produced || a.source.slotType.containerId != producedType)) return result;
                 if (a.typeId == Action::Drop) {
                     ItemStack out = *src;
                     out.count = a.count;
@@ -595,6 +623,7 @@ namespace perlite {
             case Action::CraftCreative: {
                 if (!creative || !canProduce())
                     return result;
+                producedType = Container::CreativeOutput;
                 work.output = work.MakeCreativeStack(a.itemId);
                 if (work.output.Empty())
                     return result;
@@ -611,11 +640,18 @@ namespace perlite {
                     for (size_t k = 0; k < work.enchantOffers.size(); k++)
                         if (static_cast<uint32_t>(work.enchantOffers[k].optionId) == a.recipeNetworkId) {
                             offer = &work.enchantOffers[k];
-                            index = static_cast<int>(k);
+                            const int32_t base = static_cast<int32_t>(work.enchantSeed % 100000) * 4;
+                            index = offer->optionId - base - 1;
                         }
                     ItemStack& item = work.craft[14];
-                    if (!offer || item.Empty() || (!creative && work.levels < offer->cost) ||
+                    if (!offer || index < 0 || index > 2 || item.Empty() || (!creative && work.levels < offer->cost) ||
                         !require(Container::EnchantingInput, 14, 1)) return result;
+                    // The item might have changed within this request. Validate the
+                    // advertised offer against the actual item and the current table seed.
+                    const auto actual = EnchantOffers(item, work.bookshelves, work.enchantSeed);
+                    if (std::ranges::none_of(actual, [&](const auto& v) {
+                        return v.optionId == offer->optionId && v.cost == offer->cost && v.enchants == offer->enchants;
+                    })) return result;
                     if (!creative && (itemName(work.craft[15]) != "minecraft:lapis_lazuli" ||
                         !require(Container::EnchantingLapis, 15, index + 1))) return result;
                     stationRecipe = true;
@@ -638,6 +674,9 @@ namespace perlite {
                     (crafted->block == "smithing_table" && kind != 7) ||
                     (crafted->block == "stonecutter" && kind != 6) ||
                     (crafted->block == "cartography_table" && kind != 10)) return result;
+                if (crafted->block == "smithing_table") producedType = Container::SmithingTableResult;
+                else if (crafted->block == "stonecutter") producedType = Container::StonecutterResult;
+                else if (crafted->block == "cartography_table") producedType = Container::CartographyResult;
                 if (crafted->block == "crafting_table" && kind == -1 &&
                     (crafted->shaped ? (crafted->width > 2 || crafted->height > 2) : crafted->input.size() > 4)) return result;
                 craftTimes = std::max<int>(1, a.timesCrafted);
@@ -674,6 +713,7 @@ namespace perlite {
             }
             case Action::CraftGrindstoneRequest: {
                 if (work.containerKind != 8 || !canProduce()) return result;
+                producedType = Container::GrindstoneResult;
                 const ItemStack& a1 = work.craft[16];
                 const ItemStack& a2 = work.craft[17];
                 const ItemStack& from = a1.Empty() ? a2 : a1;
@@ -700,6 +740,7 @@ namespace perlite {
             }
             case Action::CraftLoomRequest: {
                 if (work.containerKind != 9 || !canProduce()) return result;
+                producedType = Container::LoomResult;
                 const ItemStack& banner = work.craft[9];
                 const CatalogItem* dye = BlockCatalog::Instance().ItemById(work.craft[10].networkId);
                 if (banner.Empty() || (itemName(banner) != "minecraft:banner" && !itemName(banner).ends_with("_banner")) || !dye || a.pattern.empty() || a.pattern.size() > 64 || banner.patterns.size() >= 6)
@@ -735,6 +776,7 @@ namespace perlite {
             }
             case Action::Optional: {
                 if (work.containerKind != 11 || !canProduce()) return result;
+                producedType = Container::AnvilResult;
                 // The anvil: merging, repairing and renaming, for the game's level cost.
                 std::string rename;
                 if (a.filteredStringIndex >= 0 && static_cast<size_t>(a.filteredStringIndex) < request.customNames.size())
@@ -750,6 +792,13 @@ namespace perlite {
                 result.levelsSpent = creative ? 0 : cost;
                 break;
             }
+            case Action::MineBlock:
+                // Breaking is applied by the authoritative block action or item-use
+                // transaction. This request acknowledges its predicted durability;
+                // never apply another wear operation or trust a client-supplied value.
+                if (a.hotbarSlot < 0 || a.hotbarSlot >= PlayerInventory::kHotbar) return result;
+                if (std::ranges::find(minedSlots, a.hotbarSlot) == minedSlots.end()) minedSlots.push_back(a.hotbarSlot);
+                break;
             case Action::NonImplemented:
             case Action::ResultsDeprecated:
                 break;
@@ -806,6 +855,37 @@ namespace perlite {
                             matched = ok;
                         }
                 if (!matched) return result;
+            } else if (!autoCraft && crafted->block == "crafting_table") {
+                std::vector<const RecipeIngredient*> need;
+                for (const auto& in : crafted->input) if (!in.item.empty()) need.push_back(&in);
+                std::vector<int> occupied;
+                std::array<int, 54> taken{};
+                for (int i = gridStart; i < gridStart + gridSize * gridSize; ++i)
+                    if (!craftAtRecipe[i].Empty()) occupied.push_back(i);
+                if (need.size() != occupied.size()) return result;
+                for (const Used& got : consumed) {
+                    if (!inGrid(got) || !got.item.Same(craftAtRecipe[got.slot])) return result;
+                    taken[got.slot] += got.count;
+                }
+                // Match one occupied slot to each ingredient. This also handles overlapping
+                // item tags without permitting extra grid items or a single slot to stand in
+                // for two separate ingredients.
+                std::vector<int> owner(occupied.size(), -1);
+                std::function<bool(int, std::vector<bool>&)> assign = [&](int ingredient, std::vector<bool>& seen) {
+                    for (size_t i = 0; i < occupied.size(); ++i) {
+                        const int slot = occupied[i];
+                        const auto& in = *need[ingredient];
+                        if (seen[i] || taken[slot] != in.count * craftTimes ||
+                            !matches(in, craftAtRecipe[slot])) continue;
+                        seen[i] = true;
+                        if (owner[i] < 0 || assign(owner[i], seen)) { owner[i] = ingredient; return true; }
+                    }
+                    return false;
+                };
+                for (size_t i = 0; i < need.size(); ++i) {
+                    std::vector<bool> seen(occupied.size());
+                    if (!assign(static_cast<int>(i), seen)) return result;
+                }
             } else {
                 // Match exact ingredients before tags (avoids a broad tag stealing a required exact item).
                 // At most nine ingredient groups; a small max-flow deals with overlapping tags and counts.
@@ -863,6 +943,11 @@ namespace perlite {
         for (const auto& [type, slot] : touched)
             if (ItemStack* s = work.Resolve(type, slot); s && !s->Empty())
                 s->stackId = work.NewStackId();
+        // MineBlock did not mutate the item, so preserve its authoritative stack ID.
+        for (int slot : minedSlots) {
+            const auto key = std::make_pair(Container::Hotbar, slot);
+            if (std::ranges::find(touched, key) == touched.end()) touched.push_back(key);
+        }
         inv = work;
         result.ok = true;
         result.touched = std::move(touched);

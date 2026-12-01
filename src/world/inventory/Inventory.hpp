@@ -84,6 +84,7 @@ namespace perlite {
         int Give(int16_t networkId, int count);
         int Give(const ItemStack& stack);
         bool TakeHeld(int count);
+        bool ConsumeHeldTotem();
         // Check the stack captured by a client action, without trusting its item data.
         bool MatchesHeld(const proto2225::ItemV4& quoted) const;
         int32_t NewStackId() { return nextStackId++; }

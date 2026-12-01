@@ -13,6 +13,22 @@ namespace perlite::gameplay {
             if (solid(y)) return static_cast<double>(y + 1);
         return std::nullopt;
     }
+    // Bedrock armor points each remove four percent, independently of hit size.
+    inline float ArmorDamageMultiplier(int points, int breachLevel = 0) {
+        const float reduction = 0.04f * static_cast<float>(std::clamp(points, 0, 20));
+        return 1.0f - reduction * (1.0f - 0.15f * static_cast<float>(std::clamp(breachLevel, 0, 4)));
+    }
+    inline float ProtectionDamageMultiplier(int epf) {
+        return 1.0f - 0.04f * static_cast<float>(std::clamp(epf, 0, 20));
+    }
+    inline bool MaceSmash(float fall, bool onGround, bool slowFalling) {
+        return !onGround && !slowFalling && fall >= 1.5f && std::isfinite(fall);
+    }
+    inline float MaceSmashBonus(float fall, int density) {
+        if (!MaceSmash(fall, false, false)) return 0.0f;
+        return 4.0f * std::min(fall, 3.0f) + 2.0f * std::clamp(fall - 3.0f, 0.0f, 5.0f) +
+               std::max(0.0f, fall - 8.0f) + 0.5f * static_cast<float>(std::max(0, density)) * fall;
+    }
     inline bool SprintIntent(bool previous, bool start, bool stop, bool level, bool moving) {
         return !stop && (start || level || (previous && moving));
     }

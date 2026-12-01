@@ -148,6 +148,53 @@ int main() {
         alice.Settle(2);
         CHECK(!openBit(surface + 1) && !openBit(surface + 2));
     }
+    // MineBlock is the client's durability prediction, not a second mining operation.
+    if (const auto* pick = BlockCatalog::Instance().ItemByName("minecraft:iron_pickaxe")) {
+        a->Inventory().main[4] = a->Inventory().MakeStack(pick->networkId, 1);
+        a->Inventory().main[4].damage = 7;
+        const auto toolId = a->Inventory().main[4].stackId;
+        proto::ItemStackRequestPacket packet;
+        proto::ItemStackRequest request;
+        request.requestId = -1001;
+        proto::ItemStackRequestActionsEntry mine;
+        mine.typeId = proto::ItemStackRequestActionsEntryTypeId::MineBlock;
+        mine.legacyTypeId = static_cast<uint8_t>(mine.typeId);
+        mine.hotbarSlot = 4;
+        mine.predictedDurability = 8;
+        mine.networkId = toolId;
+        request.actions.push_back(mine);
+        packet.requests.push_back(request);
+        alice.Take<proto::ItemStackResponsePacket>();
+        alice.Send(packet); alice.Settle(2);
+        CHECK(a->Inventory().main[4].damage == 7 && a->Inventory().main[4].stackId == toolId);
+        bool acknowledged = false;
+        for (const auto& response : alice.Take<proto::ItemStackResponsePacket>())
+            for (const auto& entry : response.responses)
+                if (entry.requestId == request.requestId && entry.status == proto::ItemStackResponsesEntryStatus::Ok && entry.containers)
+                    for (const auto& c : *entry.containers)
+                        for (const auto& slot : c.slots)
+                            if (slot.slot == 4 && slot.itemStackId == toolId && slot.durabilityCorrection == 7) acknowledged = true;
+        CHECK(acknowledged);
+    } else CHECK(false);
+    // An item in the cursor must be returned when the inventory closes.
+    a->Inventory().cursor = a->Inventory().MakeStack(dirt->networkId, 3);
+    const auto countDirt = [&] {
+        int n = 0;
+        for (const auto& stack : a->Inventory().main)
+            if (stack.networkId == dirt->networkId) n += stack.count;
+        return n;
+    };
+    const int beforeClose = countDirt();
+    server.CloseContainer(*a);
+    CHECK(a->Inventory().cursor.Empty() && countDirt() == beforeClose + 3);
+    // A lethal hit uses the actual held totem and leaves the player alive.
+    if (const auto* totem = BlockCatalog::Instance().ItemByName("minecraft:totem_of_undying")) {
+        a->Inventory().offhand = a->Inventory().MakeStack(totem->networkId, 1);
+        a->SetHealth(1.0f);
+        CHECK(a->Damage(8.0f, Session::DamageCause::Generic, a->X(), a->Z()));
+        CHECK(!a->Dead() && a->Health() == 1.0f && a->Inventory().offhand.Empty());
+        CHECK(a->EffectLevel(10) == 2 && a->EffectLevel(22) == 2 && a->EffectLevel(12) == 1);
+    } else CHECK(false);
     server.Stop();
     if (g_failed)
         return 1;

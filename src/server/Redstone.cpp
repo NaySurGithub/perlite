@@ -528,6 +528,30 @@ namespace perlite {
         }
         return false;
     }
+    bool Redstone::WindUse(Pos p, uint64_t tick, const Access& a) {
+        const auto id=a.read(p);
+        if (!id) return false;
+        const auto i=Describe(*id);
+        if (i.kind==Kind::Lever || i.kind==Kind::Button) return Use(p,tick,a);
+        const auto name=BlockRegistry::Instance().Name(*id);
+        if (name.ends_with("candle") || name.ends_with("candle_cake")) {
+            const auto next=SetState(*id,"lit",false);
+            if (next==*id) return false;
+            Change(p,*id,next,a); return true;
+        }
+        if (i.kind!=Kind::Openable || i.upper || name=="minecraft:iron_door" || name=="minecraft:iron_trapdoor") return false;
+        if (Input(p,a,false)>0) return false;
+        if (i.door) {
+            const auto upper=Offset(p,0,1,0);
+            const auto other=a.read(upper);
+            if (!other || !Describe(*other).upper || BlockRegistry::Instance().Name(*other)!=name || Input(upper,a,false)>0) return false;
+        }
+        const auto next=SetState(*id,"open_bit",!i.on);
+        if (next==*id) return false;
+        Change(p,*id,next,a);
+        if (a.openSound) a.openSound(p,!i.on);
+        return true;
+    }
     void Redstone::PlateContact(Pos p, bool living, const Access& a) {
         if (!haveCircuit) return;
         const auto id=a.read(p);

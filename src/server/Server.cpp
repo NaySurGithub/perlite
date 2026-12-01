@@ -1,6 +1,7 @@
 #include "world/container/ContainerKind.hpp"
 #include "server/Server.hpp"
 #include "network/session/GameplayRules.hpp"
+#include "world/actor/projectile/WeatherRules.hpp"
 #include "world/level/end/DragonFight.hpp"
 #include "world/level/structure/Templates.hpp"
 #include "common/ParallelFor.hpp"
@@ -1385,6 +1386,81 @@ namespace perlite {
                 return std::min(count,15);
             }
         };
+    }
+
+    bool Server::RainAt(int dim, double x, double y, double z) const {
+        if (dim != kOverworld || !Raining()) return false;
+        const auto* world = LoadedWorld(dim);
+        if (!world) return false;
+        const int bx = static_cast<int>(std::floor(x)), by = static_cast<int>(std::floor(y)), bz = static_cast<int>(std::floor(z));
+        const auto range = RangeOf(dim);
+        const auto* column = world->Column(bx >> 4, bz >> 4);
+        if (!column || by < range.minY || !weather::RainBiome(column->BlockNetBiome(bx & 15, std::min(by, range.MaxY()), bz & 15), by)) return false;
+        return weather::OpenSky(by, range.MaxY(), [&](int at) {
+            return BlockSolid(column->Get(bx & 15, at, bz & 15)) || BlockLiquid(column->Get(bx & 15, at, bz & 15));
+        });
+    }
+
+    bool Server::WetAt(int dim, double x, double feet, double head, double z) const {
+        const auto* world = LoadedWorld(dim);
+        if (!world) return false;
+        const int bx = static_cast<int>(std::floor(x)), bz = static_cast<int>(std::floor(z));
+        const auto* column = world->Column(bx >> 4, bz >> 4);
+        if (!column) return false;
+        const auto range = RangeOf(dim);
+        const auto water = [](uint16_t id) {
+            const auto name = BlockRegistry::Instance().Name(id);
+            return name == "minecraft:water" || name == "minecraft:flowing_water";
+        };
+        for (int y = std::max(range.minY, static_cast<int>(std::floor(feet))); y <= std::min(range.MaxY(), static_cast<int>(std::floor(head))); ++y)
+            if (water(column->Get(bx & 15, y, bz & 15)) || water(column->GetLiquid(bx & 15, y, bz & 15))) return true;
+        return RainAt(dim, x, head, z);
+    }
+
+    void Server::WindActivate(int dim, double x, double y, double z) {
+        const auto* world = LoadedWorld(dim);
+        if (!world) return;
+        const auto range = RangeOf(dim);
+        // Collect first, so toggling a two-block door cannot affect discovery of its other half.
+        std::set<Redstone::Pos> targets;
+        constexpr double radius = 2.4;
+        for (int bx = static_cast<int>(std::floor(x-radius)); bx <= static_cast<int>(std::floor(x+radius)); ++bx)
+            for (int bz = static_cast<int>(std::floor(z-radius)); bz <= static_cast<int>(std::floor(z+radius)); ++bz) {
+                const auto* column = world->Column(bx >> 4, bz >> 4);
+                if (!column) continue;
+                for (int by = std::max(range.minY,static_cast<int>(std::floor(y-radius))); by <= std::min(range.MaxY(),static_cast<int>(std::floor(y+radius))); ++by) {
+                    const double dx=bx+0.5-x, dy=by+0.5-y, dz=bz+0.5-z;
+                    if (dx*dx+dy*dy+dz*dz > radius*radius) continue;
+                    const auto id = column->Get(bx&15,by,bz&15);
+                    if (!id) continue;
+                    const auto name = BlockRegistry::Instance().Name(id);
+                    if (name == "minecraft:lever" || name.ends_with("_button") || name.ends_with("_door") || name.ends_with("trapdoor") || name.ends_with("fence_gate") || name == "minecraft:bell" || name.ends_with("candle") || name.ends_with("candle_cake")) {
+                        // Sample the segment without considering the destination block itself.
+                        bool blocked=false;
+                        const int steps=std::max(1,static_cast<int>(std::ceil(std::sqrt(dx*dx+dy*dy+dz*dz)*8)));
+                        for (int step=1;step<steps;++step) {
+                            const double t=static_cast<double>(step)/steps;
+                            const int sx=static_cast<int>(std::floor(x+dx*t)),sy=static_cast<int>(std::floor(y+dy*t)),sz=static_cast<int>(std::floor(z+dz*t));
+                            if (sx==bx && sy==by && sz==bz) break;
+                            if (!world->Column(sx>>4,sz>>4) || BlockSolid(world->GetBlock(sx,sy,sz))) { blocked=true;break; }
+                        }
+                        if (blocked) continue;
+                        int lower=by;
+                        if (name.ends_with("_door")) for (const auto& [key,value]:BlockRegistry::Instance().States(id))
+                            if (key=="upper_block_bit" && std::get_if<bool>(&value) && std::get<bool>(value)) --lower;
+                        targets.insert({dim,bx,lower,bz});
+                    }
+                }
+            }
+        auto access=RedstoneWorld();
+        for (const auto& p:targets) {
+            const auto id=access.read(p);
+            if (!id) continue;
+            const auto name=BlockRegistry::Instance().Name(*id);
+            if (name == "minecraft:bell") {
+                for (auto* viewer:PlayersIn(dim)) viewer->PlaySound("Bell",p.x+0.5,p.y+0.5,p.z+0.5);
+            } else redstone.WindUse(p,TickCount(),access);
+        }
     }
 
     bool Server::UseRedstone(int dimension, int x, int y, int z) {

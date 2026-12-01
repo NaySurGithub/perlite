@@ -37,6 +37,7 @@ namespace perlite {
         void Notify(Pos p);
         void NotifyChanged(Pos p, uint16_t old, uint16_t next, const Access& a);
         bool Use(Pos p, uint64_t tick, const Access& a);
+        bool WindUse(Pos p, uint64_t tick, const Access& a);
         // Called once per overlapping entity per tick by the simulation.
         void PlateContact(Pos p, bool living, const Access& a);
         bool HasPlates() const { return havePlate; }

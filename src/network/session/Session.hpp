@@ -145,7 +145,7 @@ namespace perlite {
         };
         void Hurt(float amount, double fromX, double fromZ);
         bool Damage(float amount, DamageCause cause, double fromX, double fromZ, const std::string& source = {},
-                    Session* attacker = nullptr, float knockback = 0.4f);
+                    Session* attacker = nullptr, float knockback = 0.4f, bool piercesShield = false);
         void Kill();
         bool Dead() const { return dead; }
         float Health() const { return health; }
@@ -216,6 +216,8 @@ namespace perlite {
         float Absorption() const { return absorption; }
         void SetHealth(float value);
         void SetVelocity(double x, double y, double z);
+        void LaunchFromWind(double x, double y, double z);
+        void CompleteMaceSmash(const ItemStack& held);
         bool ThrowHeld();
         // Sends a chunk the player already has again, after many of its blocks changed at once.
         void ResendChunk(ChunkEntry& entry, ChunkPos pos) { SendChunk(entry, pos); }
@@ -265,6 +267,7 @@ namespace perlite {
         void OnMovePlayer(std::span<const uint8_t> body);
         void OnStackRequest(std::span<const uint8_t> body);
         void HandleStackRequests(std::span<const proto2225::ItemStackRequest> requests);
+        void ResyncStackWindows();
         void HandleItemUse(const proto2225::TransactionUseItem& use);
         void CorrectItemUse(const proto2225::TransactionUseItem& use);
         void SelectHotbar(int slot);
@@ -301,6 +304,9 @@ namespace perlite {
         void StartUsing();
         void StopUsing();
         void ReleaseBow();
+        void FinishCrossbowLoad(bool heldInput);
+        bool FireCrossbow();
+        void ReleaseTrident();
         void SendEffect(int id, int event);
         void SendSelfData();
         void SendArmorSlot(int slot);
@@ -308,7 +314,7 @@ namespace perlite {
         void Die(DamageCause cause, const std::string& source);
         std::string BlockNameAt(double x, double y, double z) const;
         float AttackDamage(const ItemStack& held) const;
-        void AttackPlayer(Session& victim, const ItemStack& held);
+        void AttackPlayer(Session& victim, const ItemStack& held, float damage);
         void SendAbilities();
         void SendAttributes();
         void SendCommands();
@@ -358,6 +364,8 @@ namespace perlite {
         int invulnerable = 0;
         float lastHurt = 0.0f;
         float fallDistance = 0.0f;
+        bool windFallProtected = false;
+        double windLaunchY = 0.0;
         bool onGround = true;
         bool sprinting = false;
         bool swimming = false;
@@ -368,7 +376,8 @@ namespace perlite {
         int fireTicks = 0;
         int envTicks = 0;
         int useTicks = -1;
-        uint64_t pearlReadyAt = 0;
+        uint64_t pearlReadyAt = 0, windReadyAt = 0, crossbowReadyAt = 0;
+        bool crossbowAwaitRelease = false;
         int useSlot = -1;
         int16_t useItem = 0;
         int32_t useStackId = 0;

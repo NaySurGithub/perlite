@@ -1,5 +1,6 @@
 #include "network/session/SessionInternal.hpp"
 #include "network/session/GameplayRules.hpp"
+#include "world/actor/projectile/ProjectileRules.hpp"
 
 namespace perlite {
     void Session::OnRespawn(std::span<const uint8_t> body) {
@@ -73,6 +74,9 @@ namespace perlite {
         proto::PlayerAuthInputPacket in;
         if (!Decode(body, in) || (state != State::InGame && state != State::Loading))
             return;
+        if (!std::isfinite(in.position.x) || !std::isfinite(in.position.y) || !std::isfinite(in.position.z) ||
+            !std::isfinite(in.pitch) || !std::isfinite(in.yaw) ||
+            std::abs(in.position.x) > 3.0e7 || std::abs(in.position.z) > 3.0e7 || std::abs(in.position.y) > 1.0e5) return;
         if (in.tick != 0) {
             if (in.tick <= lastAuthInputTick) return;
             lastAuthInputTick = in.tick;
@@ -120,6 +124,9 @@ namespace perlite {
     void Session::Teleport(double x, double y, double z) {
         StopBreaking();
         StopUsing();
+        fallDistance = 0;
+        windFallProtected = false;
+        crossbowAwaitRelease = false;
         lastMoveX = x;
         lastMoveZ = z;
         posX = x;
@@ -179,6 +186,7 @@ namespace perlite {
             dataDirty = true;
         if (gameMode == 1 || gameMode == 6 || dead) {
             fallDistance = 0;
+            windFallProtected = false;
             onGround = true;
             return;
         }
@@ -206,11 +214,16 @@ namespace perlite {
         }
         if (inWater || climbing || flying || EffectLevel(27) > 0 || EffectLevel(24) > 0 || feet.contains("lava")) {
             fallDistance = 0;
+            windFallProtected = false;
         } else if (gliding) {
             if (dy > -0.5)
-                fallDistance = 0;
-        } else if (dy < 0 && !grounded) {
-            fallDistance -= static_cast<float>(dy);
+                fallDistance = 1.0f;
+            else
+                fallDistance -= static_cast<float>(dy);
+        } else if (dy < 0 && (!grounded || !onGround)) {
+            // The last descending segment ends on the collision frame and is
+            // still part of the fall. Do not accumulate ordinary walking down steps.
+            fallDistance += static_cast<float>(windFallProtected ? projectile_rules::ProtectedDescent(previousY,posY,windLaunchY) : -dy);
         }
         if (grounded && !onGround) {
             float damage = std::ceil(fallDistance - 3.0f - static_cast<float>(EffectLevel(8)) - 0.001f);
@@ -230,7 +243,17 @@ namespace perlite {
         } else if (grounded) {
             fallDistance = 0;
         }
+        if (grounded) windFallProtected = false;
         onGround = grounded;
+    }
+
+    void Session::LaunchFromWind(double x,double y,double z) {
+        if (dead || gameMode==6) return;
+        windFallProtected=true;
+        windLaunchY=posY;
+        fallDistance=0;
+        onGround=false;
+        SetVelocity(x,y,z);
     }
 
     void Session::SetVelocity(double x, double y, double z) {

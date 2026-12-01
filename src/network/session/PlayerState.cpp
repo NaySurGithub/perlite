@@ -90,6 +90,9 @@ namespace perlite {
         SetSprinting(sprinting);
         StopBreaking();
         StopUsing();
+        crossbowAwaitRelease = false;
+        windFallProtected = false;
+        fallDistance = 0;
         if (state != State::InGame)
             return;
         if (old != mode)

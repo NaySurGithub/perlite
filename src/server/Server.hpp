@@ -1,5 +1,6 @@
 #pragma once
 #include <utility>
+#include <expected>
 #include "server/access/Access.hpp"
 #include "server/access/BanList.hpp"
 #include "server/commands/Commands.hpp"
@@ -139,6 +140,9 @@ namespace perlite {
         void SetWeather(const std::string& kind, int durationTicks);
         bool Raining() const { return raining; }
         bool Thundering() const { return thundering; }
+        bool RainAt(int dimension, double x, double y, double z) const;
+        bool WetAt(int dimension, double x, double feet, double head, double z) const;
+        void WindActivate(int dimension, double x, double y, double z);
         void SendWorldState(Session& to);
         // Generates (or loads) the chunks around spawn before players arrive, logging progress.
         void PrepareSpawnArea();

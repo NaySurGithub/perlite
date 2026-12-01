@@ -485,17 +485,21 @@ namespace perlite {
     void Server::CloseContainer(Session& by) {
         PlayerInventory& inv = by.Inventory();
         bool gave = false;
-        for (ItemStack& s : inv.craft)
-            if (!s.Empty()) {
-                const int left = inv.Give(s);
-                if (left > 0) {
-                    ItemStack rest = s;
-                    rest.count = static_cast<uint16_t>(left);
-                    DropFromPlayer(by, rest);
-                }
-                s = ItemStack{};
-                gave = true;
+        const auto returnSlot = [&](ItemStack& s) {
+            if (s.Empty()) return;
+            const ItemStack original = s;
+            s = {};
+            const int left = inv.Give(original);
+            if (left > 0) {
+                ItemStack rest = original;
+                rest.count = static_cast<uint16_t>(left);
+                DropFromPlayer(by, rest);
             }
+            gave = true;
+        };
+        for (ItemStack& s : inv.craft) returnSlot(s);
+        returnSlot(inv.cursor);
+        inv.output = {};
         const int64_t was = by.openContainer;
         const int wasKind = inv.containerKind;
         if (inv.containerKind >= 0) {

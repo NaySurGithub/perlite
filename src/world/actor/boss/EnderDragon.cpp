@@ -4,6 +4,7 @@
 // Crystals within 32 blocks heal it; destroying the one healing it hurts it. When it dies it rises
 // for ten seconds and bursts into experience.
 #include "world/actor/ActorInternal.hpp"
+#include "world/actor/projectile/PotionEffects.hpp"
 #include "world/level/end/DragonFight.hpp"
 
 namespace perlite {
@@ -131,6 +132,35 @@ namespace perlite {
         for (auto it = clouds.begin(); it != clouds.end();) {
             Cloud& c = *it;
             c.ticks++;
+            if (c.potion >= 0) {
+                if (c.ticks >= c.duration || c.radius < 0.5f) { it=clouds.erase(it); continue; }
+                if (c.ticks > potions::CloudWait) {
+                    c.radius+=c.growth;
+                    if (c.ticks%5==0) {
+                        const auto canApply=[&](uint64_t id){return !c.nextEffect.contains(id) || c.nextEffect[id]<=c.ticks;};
+                        const auto mark=[&](uint64_t id){c.nextEffect[id]=c.ticks+potions::CloudReapply;c.radius+=potions::CloudRadiusOnUse;};
+                        for (Session* s:players) {
+                            if (c.radius<0.5f) break;
+                            if (!canApply(s->Id()) || s->Dead() || s->Spectator() || std::abs(s->Y()-1.62-c.y)>1.0 || std::hypot(s->X()-c.x,s->Z()-c.z)>c.radius) continue;
+                            if (ApplyPotion(*s,c.potion,0.25,0.5,c.owner,c.x,c.z)) mark(s->Id());
+                        }
+                        Session* shooter=server.FindSession(c.owner);
+                        if (shooter && shooter->DimensionId()!=dimension) shooter=nullptr;
+                        if (c.radius>=0.5f) ForNear(c.x,c.z,c.radius,[&](Mob& m){
+                            if (c.radius<0.5f || !canApply(m.id) || std::abs(m.y-c.y)>1.0 || std::hypot(m.x-c.x,m.z-c.z)>c.radius) return;
+                            if (ApplyMobPotion(m,c.potion,0.25,0.5,shooter,c.x,c.z)) mark(m.id);
+                        });
+                        std::erase_if(c.nextEffect,[&](const auto& entry){return entry.second<=c.ticks;});
+                    }
+                }
+                if (c.radius>=0.5f && c.ticks%4==0) for (Session* s:players) {
+                    if (std::hypot(s->X()-c.x,s->Z()-c.z)>64) continue;
+                    const double angle=std::uniform_real_distribution<double>(0,2*kPi)(rng);
+                    const double radius=c.ticks<=potions::CloudWait?0.0:c.radius*std::sqrt(std::uniform_real_distribution<double>(0,1)(rng));
+                    s->SpawnParticle("minecraft:mobspell_emitter",c.x+std::cos(angle)*radius,c.y+0.2,c.z+std::sin(angle)*radius);
+                }
+                ++it;continue;
+            }
             c.radius += c.growth;
             if (c.ticks >= c.duration || c.radius < 0.5f) {
                 it = clouds.erase(it);

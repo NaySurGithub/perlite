@@ -49,6 +49,7 @@ namespace perlite {
     void Session::SelectHotbar(int slot) {
         if (slot < 0 || slot >= PlayerInventory::kHotbar || slot == inventory.selected) return;
         StopUsing();
+        crossbowAwaitRelease = false;
         if (shieldUp) { shieldUp = false; dataDirty = true; }
         StopBreaking();
         inventory.selected = slot;
@@ -62,6 +63,52 @@ namespace perlite {
         m.selectedSlot = static_cast<uint8_t>(inventory.selected);
         m.windowId = proto::WindowID::Inventory;
         Send(m);
+    }
+
+    void Session::ResyncStackWindows() {
+        SendInventory();
+        using C = proto::ContainerSlotType;
+        const auto ui = [&](C type, int slot) {
+            const ItemStack* stack = inventory.Resolve(type, slot);
+            if (!stack) return;
+            proto::InventorySlotPacket p;
+            p.windowId = proto::WindowIDVarint::Ui;
+            p.slot = static_cast<uint32_t>(slot);
+            p.container.emplace().containerId = type;
+            p.item = ToWire(*stack);
+            Send(p);
+        };
+        ui(C::Cursor, 0);
+        switch (inventory.containerKind) {
+        case -1: case 5: {
+            const int first = inventory.containerKind == 5 ? 32 : 28;
+            const int count = inventory.containerKind == 5 ? 9 : 4;
+            for (int i = 0; i < count; ++i) ui(C::CraftingInput, first + i);
+            break;
+        }
+        case 6: ui(C::StonecutterInput, 3); break;
+        case 7: ui(C::SmithingTableInput, 51); ui(C::SmithingTableMaterial, 52); ui(C::SmithingTableTemplate, 53); break;
+        case 8: ui(C::GrindstoneInput, 16); ui(C::GrindstoneAdditional, 17); break;
+        case 9: ui(C::LoomInput, 9); ui(C::LoomDye, 10); ui(C::LoomMaterial, 11); break;
+        case 10: ui(C::CartographyInput, 12); ui(C::CartographyAdditional, 13); break;
+        case 11: ui(C::AnvilInput, 1); ui(C::AnvilMaterial, 2); break;
+        case 12: ui(C::EnchantingInput, 14); ui(C::EnchantingLapis, 15); SendEnchantOffers(); break;
+        default: break;
+        }
+        if (!inventory.container.empty() && openWindow >= 0) {
+            C type = C::Container;
+            switch (inventory.containerKind) {
+            case 1: type = C::Barrel; break;
+            case 2: type = C::FurnaceIngredient; break;
+            case 3: type = C::BlastFurnaceIngredient; break;
+            case 4: type = C::SmokerIngredient; break;
+            case 13: type = C::BrewingInput; break;
+            case 18: type = C::Shulker; break;
+            case 20: type = C::Crafter; break;
+            default: break;
+            }
+            SendWindowContents(type, inventory.container);
+        }
     }
 
     void Session::OnStackRequest(std::span<const uint8_t> body) {
@@ -85,7 +132,7 @@ namespace perlite {
                 inventoryRefresh = true;
                 continue;
             }
-            if (dead || gameMode == 6 || isVisitor) {
+            if (dead || gameMode == 6 || isVisitor || awaitingDimensionAck) {
                 reply.responses.push_back(MakeResponse(inventory, r.requestId, RequestResult{}));
                 inventoryRefresh = true;
                 continue;
@@ -168,7 +215,7 @@ namespace perlite {
             server.SyncContainer(*this);
         if (!reply.responses.empty())
             Send(reply);
-        if (inventoryRefresh) SendInventory();
+        if (inventoryRefresh) ResyncStackWindows();
     }
 
     void Session::OnMobEquipment(std::span<const uint8_t> body) {
@@ -183,6 +230,11 @@ namespace perlite {
         proto::ContainerClosePacket c;
         if (!Decode(body, c) || state != State::InGame)
             return;
+        if (openWindow >= 0 && static_cast<int>(c.windowId) != openWindow) {
+            ResyncStackWindows();
+            return;
+        }
+        if (openWindow < 0 && c.windowId != proto::WindowID::Inventory) return;
         server.CloseContainer(*this);
         proto::ContainerClosePacket ack;
         ack.windowId = c.windowId;
@@ -238,6 +290,7 @@ namespace perlite {
         if (isVisitor || gameMode == 6 || dead || awaitingDimensionAck)
             return;
         StopUsing();
+        crossbowAwaitRelease = false;
         if (shieldUp) { shieldUp = false; dataDirty = true; }
         StopBreaking();
         std::swap(inventory.main[static_cast<size_t>(inventory.selected)], inventory.offhand);

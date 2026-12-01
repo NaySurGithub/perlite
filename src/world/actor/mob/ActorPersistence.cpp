@@ -1,4 +1,5 @@
 #include "world/actor/ActorInternal.hpp"
+#include "world/actor/projectile/TridentPersistence.hpp"
 
 namespace perlite {
     namespace {
@@ -26,7 +27,12 @@ namespace perlite {
             if(const auto* c=BlockCatalog::Instance().ItemById(m.held);c&&m.held)v.SetString("Held",c->name);
             actors.list.push_back(std::move(v));
         }
-        root.Set("Actors",std::move(actors));return root;
+        root.Set("Actors",std::move(actors));
+        auto tridents=nbt::Value::Make(nbt::List);tridents.listType=nbt::Compound;
+        for (const auto& m:mobs) if (projectile_storage::Saveable(m)&&ValidPosition(m.x,m.y,m.z))
+            tridents.list.push_back(projectile_storage::Encode(m));
+        if (!tridents.list.empty()) root.Set("ThrownTridents",std::move(tridents));
+        return root;
     }
     bool ActorManager::LoadPersistent(const nbt::Value& root) {
         if(root.type!=nbt::Compound||root.Real("Version")!=1)return false;
@@ -52,6 +58,19 @@ namespace perlite {
             if(const auto* item=BlockCatalog::Instance().ItemByName(v.String("Held")))m.held=item->networkId;
             m.lastX=static_cast<float>(m.x);m.lastY=static_cast<float>(m.y);m.lastZ=static_cast<float>(m.z);m.lastYaw=m.lastHead=m.yaw;m.lastFlags=Flags(m);
             restored.push_back(std::move(m));next=std::max(next,runtime+1);
+        }
+        if (const auto* tridents=root.Find("ThrownTridents")) {
+            if (tridents->type!=nbt::List||tridents->listType!=nbt::Compound) return false;
+            for (const auto& v:tridents->list) {
+                auto item=projectile_storage::Decode(v);
+                if (!item||item->id<base||item->id>=base+999'999'999'999ull||!ids.insert(item->id).second) return false;
+                auto& m=*item;
+                m.def=ProjectileDef(projectile::Trident);
+                m.lastX=static_cast<float>(m.x);m.lastY=static_cast<float>(m.y);m.lastZ=static_cast<float>(m.z);
+                m.lastYaw=m.lastHead=m.yaw;m.lastFlags=Flags(m);
+                next=std::max(next,m.id+1);
+                restored.push_back(std::move(m));
+            }
         }
         for(const auto& m:restored)Add(m);
         nextId=std::max(nextId,next);return true;

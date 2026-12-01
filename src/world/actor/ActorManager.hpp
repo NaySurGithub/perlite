@@ -19,6 +19,7 @@ namespace perlite {
     class Server;
     class ChunkManager;
     class Session;
+    struct ItemStack;
     struct ChunkPos;
 
     bool BlockSolid(uint16_t id);
@@ -31,7 +32,7 @@ namespace perlite {
     }
 
     namespace projectile {
-        constexpr int Arrow = 0, Snowball = 1, Egg = 2, EnderPearl = 3, XpBottle = 4, DragonFireball = 5;
+        constexpr int Arrow = 0, Snowball = 1, Egg = 2, EnderPearl = 3, XpBottle = 4, DragonFireball = 5, Trident = 7, WindCharge = 8, SplashPotion = 9, LingeringPotion = 10, Firework = 11;
     }
 
     struct Mob {
@@ -90,11 +91,22 @@ namespace perlite {
         uint8_t shot = 0;       // projectile:: type, for projectiles
         bool stuck = false;     // an arrow in a block
         bool canPickup = false; // an arrow a survival player can take back
+        int16_t pickupItem = 0; // actual ammunition item, defaulting to a plain arrow
+        uint16_t pickupMeta = 0;
+        std::shared_ptr<ItemStack> carriedItem; // thrown trident, retaining all item NBT
+        std::string projectileOwner; // persistent account identity for reconnects
+        float fixedDamage = 0.0f;
+        int loyalty = 0, impaling = 0, pierceRemaining = 0;
+        bool returning = false, spent = false;
+        std::vector<uint64_t> pierced;
+        int rocketLifetime = 0, rocketStars = 0;
         bool crit = false;      // a fully drawn arrow
         int16_t held = 0;       // item network id in the main hand (skeleton's bow), 0 for none
         float arrowDamage = 2.0f; // an arrow's damage per block/tick of speed (Power raises it)
         int punch = 0;            // Punch level: extra knockback
         bool flame = false;       // sets what it hits on fire
+        struct Status { int amplifier = 0, remaining = 0; uint64_t owner = 0; };
+        std::unordered_map<int,Status> status;
         bool inGrid = false;      // listed in the entity grid, under gridCell
         bool kicked = false;      // pushed by an explosion this tick: the client gets the new motion
         int64_t gridCell = 0;
@@ -128,7 +140,8 @@ namespace perlite {
         // A projectile flying from (x, y, z) at the given velocity (blocks per tick). The owner is the
         // runtime id of the player or mob that shot or threw it.
         Mob* SpawnProjectile(int type, double x, double y, double z, double vx, double vy, double vz, uint64_t owner,
-                             bool pickup = true);
+                             bool pickup = true, const ItemStack* ammunition = nullptr);
+        static const MobDef* ProjectileDef(int type);
         void Explosion(double x, double y, double z, float power, uint64_t source, bool breakBlocks = true);
         // An explosion that goes off with the rest of this tick's (crystals set each other off).
         void QueueExplosion(double x, double y, double z, float power, uint64_t source, bool breakBlocks = true);
@@ -200,11 +213,16 @@ namespace perlite {
         void DragonHurt(Mob& m, float damage, double fromX, double fromZ, Session* by);
         void DragonHoldingTarget(Mob& m);
         void TickClouds();
+        bool ApplyPotion(Session& player, int meta, double durationScale, double instantScale, uint64_t owner, double x, double z);
+        bool ApplyMobPotion(Mob& target, int meta, double durationScale, double instantScale, Session* shooter, double x, double z);
+        void TickMobEffects(Mob& target);
         struct Cloud {
             double x = 0, y = 0, z = 0;
             float radius = 3, growth = 0;
             int ticks = 0, duration = 600;
             uint64_t owner = 0;
+            int potion = -1; // -1 is the pre-existing dragon breath cloud.
+            std::unordered_map<uint64_t,int> nextEffect;
         };
         std::vector<Cloud> clouds;
         const MobDef* dragonDef = nullptr;

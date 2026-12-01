@@ -397,8 +397,8 @@ namespace perlite {
                         if (m.deathTime == 0)
                             Broadcast(m, false);
                     } else {
-                        TickAnimal(m);
-                        Think(m);
+                        TickMobEffects(m);
+                        if (!m.deathTime) { TickAnimal(m); Think(m); }
                     }
                     if (m.deathTime == 0 && !IsDragon(m)) {
                         if (m.health <= 0)
