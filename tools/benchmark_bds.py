@@ -36,6 +36,9 @@ COMPONENT_MARKERS = {
         'dripstone_block','cave_vines','cave_vines_body_with_berries',
         'cave_vines_head_with_berries','glow_lichen','sculk','sculk_vein',
         'sculk_sensor','sculk_shrieker','sculk_catalyst'}),
+    'overworld_ores': ('overworld', {
+        host + ore + '_ore' for host in ('', 'deepslate_')
+        for ore in ('iron', 'copper', 'gold', 'redstone', 'lapis', 'diamond', 'emerald', 'coal')}),
     'end_stone': ('the_end', {'end_stone'}),
     'end_chorus': ('the_end', {'chorus_plant','chorus_flower'}),
 }
@@ -66,7 +69,8 @@ def main():
     seen = set()
     with tempfile.TemporaryDirectory(prefix='perlite-benchmark-') as tmp:
         for path in paths:
-            fixture, ref = load_reference(path)
+            reference_states, actual_states = {}, {}
+            fixture, ref = load_reference(path, reference_states)
             dimension = fixture.get('dimension','overworld')
             seed = fixture['seed']; x,z = fixture['chunk']
             key = (dimension, seed, x, z)
@@ -76,11 +80,15 @@ def main():
             if args.columns_dir is None:
                 column_path = Path(tmp)/'columns.txt'
                 with column_path.open('w',encoding='utf-8') as stream:
-                    subprocess.run([str(args.reference_exe.resolve()),str(args.data.resolve()),str(args.pack.resolve()),str(seed),str(x),str(z),'structured','1',dimension], stdout=stream, check=True)
+                    command = [str(args.reference_exe.resolve()), str(args.data.resolve()), str(args.pack.resolve()),
+                               str(seed), str(x), str(z), 'structured', '1', dimension]
+                    if 'permutation_palette' in fixture:
+                        command.append('--block-states')
+                    subprocess.run(command, stdout=stream, check=True)
             else:
                 column_path = args.columns_dir/(args.prefix+path.stem+'.txt')
-            actual = load_actual(column_path)
-            result, diff = compare(fixture,ref,actual)
+            actual = load_actual(column_path, actual_states)
+            result, diff = compare(fixture, ref, actual, reference_states, actual_states)
             if dimension == 'nether':
                 for pos, expected in ref.items():
                     generated = actual[pos]
@@ -102,6 +110,9 @@ def main():
                         c['reference'] += want
                         c['generated'] += got
                         c['matched'] += expected == generated
+                        if reference_states:
+                            c['permutation_positions'] += 1
+                            c['permutations_matched'] += expected == generated and reference_states[pos] == actual_states[pos]
             row = dict(fixture=path.name,dimension=dimension,seed=seed,chunk=[x,z],structure=fixture.get('structure'),**result)
             rows.append(row)
             totals[dimension].update(result)
@@ -115,6 +126,10 @@ def main():
         print(f'{name}: {r["matched"]}/{r["positions"]} ({r["matched"]/r["positions"]:.4%}), non-air {nonair}, marker union {marker}')
         if r['occupancy_positions']:
             print(f'  coarse occupancy: {r["occupancy_matched"]}/{r["occupancy_positions"]}; bedrock union: {r["bedrock_matched"]}/{r["bedrock_positions"]}')
+        if r['permutation_positions']:
+            print(f'  exact primary permutations: {r["permutations_matched"]}/{r["permutation_positions"]}; same ID with incorrect states: {r["same_id_wrong_states"]}')
+        if r['marker_permutation_positions']:
+            print(f'  exact construction-marker permutations: {r["marker_permutations_matched"]}/{r["marker_permutation_positions"]}')
     feature_report = {}
     for name in sorted(nether_features):
         r = nether_features[name]
@@ -127,8 +142,8 @@ def main():
         print(f'  Component {name}: {c["matched"]}/{c["union"]} union '
               + (f'({c["matched"]/c["union"]:.4%})' if c['union'] else '(no observations)'))
     if args.output:
-        args.output.write_text(json.dumps({'perlite_mode':'structured','measurement':'primary block identifiers; construction-marker union is a proxy, not full structure states','chunks':rows,'totals':dict(totals),'nether_feature_markers':feature_report,'component_markers':dict(components)},indent=2)+'\n',encoding='utf-8')
-    return int(args.strict and any(r['matched'] != r['positions'] for r in rows))
+        args.output.write_text(json.dumps({'perlite_mode':'structured','measurement':'primary block identifiers at all positions and primary permutations where captured; construction-marker union is a proxy','chunks':rows,'totals':dict(totals),'nether_feature_markers':feature_report,'component_markers':dict(components)},indent=2)+'\n',encoding='utf-8')
+    return int(args.strict and any(r.get('permutations_matched', r['matched']) != r['positions'] for r in rows))
 
 
 if __name__ == '__main__':

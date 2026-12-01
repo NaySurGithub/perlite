@@ -125,12 +125,16 @@ namespace perlite::theend {
                     out.Set(x & 15, y, z & 15, block);
             });
         }
+
+        bool CageHasBar(int dx, int dz, int layer) {
+            return std::abs(dx) <= 2 && std::abs(dz) <= 2 &&
+                   (std::abs(dx) == 2 || std::abs(dz) == 2 || layer == 3);
+        }
     }
 
     void PlaceSpike(const Spike& s, const std::function<void(int, int, int, uint16_t)>& set) {
         static const uint16_t obsidian = Block("minecraft:obsidian");
-        static const uint16_t bedrock = Block("minecraft:bedrock");
-        static const uint16_t bars = Block("minecraft:iron_bars");
+        static const uint16_t bedrock = BlockCatalog::Instance().Resolve("minecraft:bedrock[infiniburn_bit=true]");
         const int r = s.radius;
         for (int x = s.x - r; x <= s.x + r; x++)
             for (int z = s.z - r; z <= s.z + r; z++) {
@@ -147,8 +151,15 @@ namespace perlite::theend {
             for (int k = -2; k <= 2; k++)
                 for (int l = -2; l <= 2; l++)
                     for (int h = 0; h <= 3; h++)
-                        if (std::abs(k) == 2 || std::abs(l) == 2 || h == 3)
+                        if (CageHasBar(k, l, h)) {
+                            const uint16_t bars = BlockRegistry::Instance().Intern("minecraft:iron_bars", {
+                                {"minecraft:connection_east", CageHasBar(k + 1, l, h)},
+                                {"minecraft:connection_north", CageHasBar(k, l - 1, h)},
+                                {"minecraft:connection_south", CageHasBar(k, l + 1, h)},
+                                {"minecraft:connection_west", CageHasBar(k - 1, l, h)},
+                            });
                             set(s.x + k, s.height + h, s.z + l, bars);
+                        }
         set(s.x, s.height, s.z, bedrock);
     }
 
