@@ -1,4 +1,5 @@
 #include "world/level/levelgen/bedrock/Features.hpp"
+#include "world/level/levelgen/bedrock/Random.hpp"
 #include "world/level/levelgen/bedrock/BlockTraits.hpp"
 #include "world/level/levelgen/Generator.hpp"
 #include "world/level/block/BlockCatalog.hpp"
@@ -22,6 +23,17 @@ nbt::Value Int(int n){auto v=nbt::Value::Make(nbt::Int);v.integer=n;return v;}
 nbt::Value Block(std::string_view name){auto v=nbt::Value::Make(nbt::Compound);v.SetString("name",name);v.Set("states",nbt::Value::Make(nbt::Compound));v.SetInt("version",18168865);return v;}
 int main(int argc,char** argv){
     if(argc!=2)return 1;
+    // The exposure test must use one random word for each eligible cell at
+    // fractional probabilities, and no words at the two endpoints.
+    {
+        MersenneTwister actual(12345), expected(12345);
+        if(OreRequiresExposureCheck(actual,0.0)||!OreRequiresExposureCheck(actual,1.0))return 21;
+        for(int i=0;i<128;++i){
+            const double chance=i%2?0.25:0.5;
+            if(OreRequiresExposureCheck(actual,chance)!=(expected.NextFloat()<chance))return 22;
+        }
+        if(actual.NextU32()!=expected.NextU32())return 23;
+    }
     // Independent BDS 1.26.66.1 query.noise observations, including
     // positive, negative and non-integer coordinates.
     for(const auto& [x,z,expected]:std::array<std::tuple<int,int,float>,8>{{
@@ -102,5 +114,40 @@ int main(int argc,char** argv){
     if(!waterlog::IsWater(placed.GetLiquid(1,64,1)))return 18;
     waterlog::SetGenerated(placed,1,64,1,stairs,false);
     if(placed.GetLiquid(1,64,1)!=0)return 19;
-    std::cout<<"Trees, aquatic plants, structure fluid layers, native structure palette, heightmap, attachments, ceiling growth, multiface, geode, underwater sediment, rotation and unsupported expression rejection passed\n";return 0;
+    // Independent synthetic pack: the declared plains grass count expression
+    // must compile, and the large-dripstone feature must grow solid rock rather
+    // than dispatching to the pointed-dripstone cluster implementation.
+    const auto cavePackDir=temp/"cave_pack";
+    for(auto folder:{"biomes","features","feature_rules"})fs::create_directories(cavePackDir/folder);
+    WriteFile(cavePackDir/"biomes/plains.biome.json",R"({"minecraft:biome":{"components":{"minecraft:tags":{"tags":["test_biome"]}}}})");
+    WriteFile(cavePackDir/"features/marker.json",R"({"minecraft:single_block_feature":{"description":{"identifier":"test:marker"},"places_block":"minecraft:gold_block"}})");
+    WriteFile(cavePackDir/"feature_rules/grass_count.json",R"json({"minecraft:feature_rules":{"description":{"identifier":"test:grass_count","places_feature":"test:marker"},"conditions":{"placement_pass":"surface_pass","minecraft:biome_filter":{"test":"has_biome_tag","value":"test_biome"}},"distribution":{"iterations":"(query.noise((variable.originx+8)/200.0,(variable.originz+8)/200.0)<-0.8)?5:10","x":0,"y":110,"z":0}}})json");
+    WriteFile(cavePackDir/"feature_rules/solid_dripstone.json",R"({"minecraft:feature_rules":{"description":{"identifier":"test:solid_dripstone","places_feature":"minecraft:large_dripstone_feature"},"conditions":{"placement_pass":"surface_pass","minecraft:biome_filter":{"test":"has_biome_tag","value":"test_biome"}},"distribution":{"iterations":1,"x":8,"y":-5,"z":8}}})");
+    auto cavePack=Pack::Load(cavePackDir.string(),error);
+    if(!cavePack){std::cerr<<error<<'\n';return 24;}
+    FeatureDecorator caves(42,*cavePack);
+    if(caves.RuleCount()!=2||caves.UnsupportedRuleCount()!=0)return 25;
+    std::array<ChunkColumn,kDecorationArea> caveRaw;
+    const ChunkColumn* caveRegion[kDecorationArea]{};
+    for(size_t i=0;i<caveRaw.size();++i){
+        caveRegion[i]=&caveRaw[i];
+        for(int x=0;x<16;++x)for(int z=0;z<16;++z){
+            caveRaw[i].SetBiome(x,z,0,1);
+            caveRaw[i].Set(x,-20,z,stone);
+            caveRaw[i].Set(x,10,z,stone);
+        }
+    }
+    auto caveOut=caveRaw[DecorationSlot(0,0)].Clone();
+    auto caveRepeat=caveRaw[DecorationSlot(0,0)].Clone();
+    caves.Decorate({0,0},caveRegion,caveOut);caves.Decorate({0,0},caveRegion,caveRepeat);
+    int solidDripstone=0;
+    for(int x=0;x<16;++x)for(int z=0;z<16;++z)for(int y=-20;y<=10;++y){
+        const auto b=caveOut.Get(x,y,z);
+        if(b!=caveRepeat.Get(x,y,z))return 26;
+        if(y>-20&&y<10&&blocks.NameIs(b,"minecraft:dripstone_block"))++solidDripstone;
+        if(blocks.NameIs(b,"minecraft:pointed_dripstone"))return 27;
+    }
+    if(solidDripstone<1)return 28;
+    std::cout<<"Solid cave formations, plains noise iteration expression, deterministic replay passed ("<<solidDripstone<<" solid blocks)\n";
+    std::cout<<"Ore exposure RNG, trees, aquatic plants, structure fluid layers, native structure palette, heightmap, attachments, ceiling growth, multiface, geode, underwater sediment, rotation and unsupported expression rejection passed\n";return 0;
 }

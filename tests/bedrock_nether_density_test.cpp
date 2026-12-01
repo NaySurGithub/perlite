@@ -80,15 +80,16 @@ int main() {
     }
     ApplyNetherForestSurface(substrate,decorated,rock,lava,rock,5);
     CHECK(decorated==substrate);
-    decorated=substrate;
-    decorated[18]=blackstone; // valid floor material
-    decorated[30]=blackstone; // invalid ceiling material
-    ApplyNetherBasaltSurface(substrate,decorated,rock,basalt,blackstone);
+    constexpr uint16_t gravel=6;
+    decorated.fill(blackstone);
+    ApplyNetherCappedSurface(substrate,decorated,rock,blackstone,basalt,2,3,true,gravel,20);
     for(int y=0;y<128;++y) {
-        const bool cap=(y>=17&&y<=19)||(y>=30&&y<=32)||(y>=57&&y<=59)||(y>=70&&y<=72);
-        const uint16_t expected=y==18?blackstone:cap?basalt:substrate[y];
+        const uint16_t expected=(y==18||y==19)?gravel:(y==58||y==59)?blackstone:
+            ((y>=30&&y<=32)||(y>=70&&y<=72))?basalt:substrate[y];
         CHECK(decorated[y]==expected);
     }
+    ApplyNetherCappedSurface(substrate,decorated,rock,blackstone,basalt,0,0,false,gravel,20);
+    CHECK(decorated==substrate);
     std::puts("bedrock_nether_density_test: reference bedrock hashes, seed/coordinate determinism, thread-local sampling and native surface column checks passed");
     return 0;
 }

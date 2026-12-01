@@ -55,7 +55,19 @@ namespace perlite::vanilla {
             node->op = DfNode::Op::NetherDensity;
             node->netherDensity = std::make_shared<LegacyNetherDensity>(seed);
             b->netherClimate = std::make_shared<LegacyNetherClimate>(seed);
-            auto surfaceRandom = bedrock::MaterialAdjustmentRandom(seed);
+            for (uint32_t i=0; i<4; ++i) {
+                bedrock::MersenneTwister r(static_cast<uint32_t>(seed)+i);
+                b->netherCappedMaterials.emplace_back(r);
+            }
+            // Native Nether octave initialization order: density stacks precede
+            // the four surface-depth octaves.
+            bedrock::MersenneTwister depthRandom(static_cast<uint32_t>(seed));
+            depthRandom.Skip(44*259);
+            b->netherSurfaceDepth = std::make_shared<bedrock::PerlinSimplex>(depthRandom,4,false);
+            // The Nether adjustment field starts four octave initializations
+            // before the Overworld material-adjustment field.
+            bedrock::MersenneTwister surfaceRandom(static_cast<uint32_t>(seed));
+            surfaceRandom.Skip(74*259);
             b->netherSurfaceAdjustment = std::make_shared<bedrock::PerlinSimplex>(surfaceRandom, 3, false);
             b->finalDensity = std::move(node);
         } else {
@@ -281,8 +293,8 @@ namespace perlite::vanilla {
                     biomes[static_cast<size_t>(x * 16 + z)] =
                         static_cast<uint8_t>(BiomeAt(cx * 16 + x, genMinY + genHeight / 2, cz * 16 + z));
             // The capped BDS biome builder replaces a thin exposed stone cap,
-            // not an entire stone run. Keep the original density substrate for
-            // these two biomes while their exact cap noise is still being recovered.
+            // not an entire stone run. Retain the original density substrate
+            // for the native Nether surface writers.
             std::vector<uint16_t> substrate;
             if (dimension == kNether) substrate = blocks;
             if (materials)
@@ -293,48 +305,45 @@ namespace perlite::vanilla {
                 const uint16_t soulSand = catalog.DefaultBlock("soul_sand"), soulSoil = catalog.DefaultBlock("soul_soil"),
                     basalt = catalog.DefaultBlock("basalt"), blackstone = catalog.DefaultBlock("blackstone"), gravel = catalog.DefaultBlock("gravel");
                 static const int crimson = BiomeIndexOf("crimson_forest"), warped = BiomeIndexOf("warped_forest");
-                const uint16_t crimsonNylium=catalog.DefaultBlock("crimson_nylium"), warpedNylium=catalog.DefaultBlock("warped_nylium");
+                const uint16_t crimsonNylium=catalog.DefaultBlock("crimson_nylium"), warpedNylium=catalog.DefaultBlock("warped_nylium"),
+                    wart=catalog.DefaultBlock("nether_wart_block");
                 const auto bedrockLayers=NetherBedrock(cx,cz);
+                const auto capNoise=netherSurfaceDepth->Region(cx,cz,0.0625f);
+                auto capRandom = NetherChunkRandom(cx, cz);
+                capRandom.Skip(512);
                 for (int x=0;x<16;++x) for (int z=0;z<16;++z) {
                     const int b=biomes[x*16+z];
                     const size_t offset=static_cast<size_t>(x*16+z)*kHeight-kMinY;
+                    const float baseDepth=capNoise[z*16+x]/3.0f+3.0f;
+                    const int floorDepth=std::max(0,static_cast<int>(baseDepth+capRandom.NextFloat()*0.25f));
+                    const int ceilingDepth=(b==soul||b==deltas)?std::max(0,static_cast<int>(baseDepth+capRandom.NextFloat()*0.25f)):0;
                     if (b==crimson || b==warped) {
-                        // BDS forest biome definitions use a one-block nylium
-                        // top and netherrack middle/foundation. Reuse the
-                        // native surface adjustment field; its Nether-specific
-                        // calibration still requires further verification.
-                        const float n=netherSurfaceAdjustment->Sum3d((cx*16+x)*0.1f,0,(cz*16+z)*0.1f)/7.0f;
-                        const uint16_t top=n>=0.4f && n<1.0f?defaultBlock:(b==crimson?crimsonNylium:warpedNylium);
+                        // Both forest biomes use a one-block nylium cap and
+                        // netherrack foundation. The crimson biome has a second
+                        // ordered adjustment (default frequency scale 1).
+                        const float wx=static_cast<float>(cx*16+x), wz=static_cast<float>(cz*16+z);
+                        const float n=netherSurfaceAdjustment->Sum3d(wx*0.1f,0,wz*0.1f)*(1.0f/7.0f);
+                        uint16_t top=n>=0.4f && n<1.0f?defaultBlock:(b==crimson?crimsonNylium:warpedNylium);
+                        if (b==crimson) {
+                            const float wartNoise=netherSurfaceAdjustment->Sum3d(wx,0,wz)*(1.0f/7.0f);
+                            if (wartNoise>=-0.75f && wartNoise<-0.5f) top=wart;
+                        }
                         ApplyNetherForestSurface(std::span<const uint16_t,128>(substrate.data()+offset,128),
                                                  std::span<uint16_t,128>(blocks.data()+offset,128),
                                                  defaultBlock,lava,top,bedrockLayers.roof[x*16+z]);
                         continue;
                     }
-                    if (b==deltas) {
-                        ApplyNetherBasaltSurface(std::span<const uint16_t,128>(substrate.data()+offset,128),
-                                                 std::span<uint16_t,128>(blocks.data()+offset,128),
-                                                 defaultBlock,basalt,blackstone);
-                        continue;
-                    }
-                    if (b!=soul) continue;
-                    int floorDepth=0;
-                    std::array<int,128> above{};
-                    for (int y=127;y>=0;--y) {
-                        floorDepth=substrate[offset+y]==defaultBlock?floorDepth+1:0;
-                        above[y]=floorDepth;
-                    }
-                    int ceilingDepth=0;
-                    for (int y=0;y<128;++y) {
-                        const size_t i=offset+y;
-                        ceilingDepth=substrate[i]==defaultBlock?ceilingDepth+1:0;
-                        // Do not create cavities or fluid where density was solid.
-                        // Treat the world's bottom/top boundaries as unexposed.
-                        const bool exposed=(above[y]>0 && above[y]<=3 && y+above[y]<128) ||
-                                           (ceilingDepth>0 && ceilingDepth<=3 && y-ceilingDepth>=0);
-                        const uint16_t surface=blocks[i];
-                        const bool allowed=surface==soulSand||surface==soulSoil||surface==gravel;
-                        if (substrate[i]!=defaultBlock || !exposed || !allowed) blocks[i]=substrate[i];
-                    }
+                    if (b!=soul && b!=deltas) continue;
+                    const float wx=(cx*16+x)/16.0f, wz=(cz*16+z)/16.0f;
+                    const bool firstFloor=netherCappedMaterials[0].Sample(wx,static_cast<float>(seaLevel),wz)>=netherCappedMaterials[1].Sample(wx,static_cast<float>(seaLevel),wz);
+                    const bool firstCeiling=netherCappedMaterials[2].Sample(wx,static_cast<float>(seaLevel),wz)>=netherCappedMaterials[3].Sample(wx,static_cast<float>(seaLevel),wz);
+                    const bool beach=netherCappedMaterials[0].Sample(wx/2,109,wz/2)>0;
+                    const uint16_t floor=b==deltas?(firstFloor?basalt:blackstone):(firstFloor?soulSand:soulSoil);
+                    const uint16_t ceiling=b==deltas?basalt:(firstCeiling?soulSand:soulSoil);
+                    ApplyNetherCappedSurface(std::span<const uint16_t,128>(substrate.data()+offset,128),
+                                             std::span<uint16_t,128>(blocks.data()+offset,128),
+                                             defaultBlock,floor,ceiling,floorDepth,ceilingDepth,
+                                             b==soul && beach,gravel,seaLevel);
                 }
             }
             if (dimension == kNether) {

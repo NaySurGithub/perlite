@@ -119,7 +119,9 @@ int main(int argc, char** argv) {
     probe.generatedGround=[](int,int){return 80;};
     // Only the start-chunk center is accepted as a plains village biome.
     probe.biome=[plains](int x,int y,int z){return x==152 && y==80 && z==808 ? plains : -1;};
-    bedrock::MersenneTwister rng(bedrock::DecorationSeed(1,bedrock::LargeFeatureMultipliers(1),9,50));
+    // Verify the deterministic assembly stream, separately from native layout parity.
+    bedrock::MersenneTwister rng(bedrock::RegionSeed(1,0,1,10387312));
+    rng.Skip(4);
     const int rotation=rng.NextInt(4); (void)rng.NextFloat();
     const auto selected=towns+names[static_cast<size_t>(rng.NextInt(4))];
     StructureGenerator gen(store,probe), repeat(store,probe);

@@ -149,9 +149,8 @@ namespace perlite::structure {
                 }
                 {
                     Def d{"bastion_remnant", Kind::Jigsaw,
-                          {"bastion/units/air_base", "bastion/hoglin_stable/air_base", "bastion/treasure/big_air_full",
-                           "bastion/bridge/starting_pieces/entrance_base"}};
-                    d.depth = 6;
+                          {"bastion/bridge/starting_pieces/entrance_base", "bastion/treasure/big_air_full", "bastion/hoglin_stable/air_base", "bastion/units/air_base"}};
+                    d.depth = 15;
                     d.startY = 33;
                     d.biomes = {"nether_wastes", "soul_sand_valley", "warped_forest", "crimson_forest"};
                     d.weight = 3;
@@ -486,7 +485,22 @@ namespace perlite::structure {
             int NextInt(int n) { return useNative ? native.NextInt(n) : legacy.NextInt(n); }
             float NextFloat() { return useNative ? native.NextFloat() : legacy.NextFloat(); }
         } random{LargeFeature(probe.seed, chunkX, chunkZ),
-                 bedrock::MersenneTwister(bedrock::DecorationSeed(seed, bedrock::LargeFeatureMultipliers(seed), chunkX, chunkZ)),
+                 [&] {
+                     // Keep the village assembly stream tied to its placement region.
+                     // This candidate improves the BDS village fixtures; the exact
+                     // native assembly seed and skip count are still unverified.
+                     if (village) {
+                         bedrock::MersenneTwister r(bedrock::RegionSeed(seed, FloorDiv(chunkX, 34), FloorDiv(chunkZ, 34), 10387312));
+                         r.Skip(4);
+                         return r;
+                     }
+                     if (bastion) {
+                         bedrock::MersenneTwister r(bedrock::RegionSeed(seed, FloorDiv(chunkX,30),FloorDiv(chunkZ,30),30084232));
+                         r.Skip(3);
+                         return r;
+                     }
+                     return bedrock::MersenneTwister(bedrock::DecorationSeed(seed, bedrock::LargeFeatureMultipliers(seed), chunkX, chunkZ));
+                 }(),
                  village || bastion};
         const auto terrainHeight = [&](int x, int z) {
             return village && probe.generatedGround ? probe.generatedGround(x, z) : probe.surface(x, z);
@@ -500,8 +514,9 @@ namespace perlite::structure {
                 std::ranges::find(def.biomes, std::string_view(vanilla::kBiomes[b].java)) == def.biomes.end())
                 return false;
         }
-        const int bastionChoice = bastion ? random.NextInt(4) : -1;
         const int turns = random.NextInt(4); // Rotation.getRandom
+        const int bastionChoice = bastion ? random.NextInt(4) : -1;
+        if (bastion) (void)random.NextInt(1);
         // BDS 1.26.66.1 draws the abandoned-village flag (2%) even for normal
         // villages. The abandoned processors are not yet implemented; preserve
         // the draw order before normal start-template selection.

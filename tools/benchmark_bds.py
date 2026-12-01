@@ -30,6 +30,21 @@ COMPONENT_MARKERS = {
     'nether_surface_materials': ('nether', {
         'soul_sand','soul_soil','crimson_nylium','warped_nylium',
         'basalt','blackstone','gravel'}),
+    'overworld_ore_blocks': ('overworld', {
+        *{ore+'_ore' for ore in ('coal','iron','copper','gold','redstone','lapis','diamond','emerald')},
+        *{'deepslate_'+ore+'_ore' for ore in ('coal','iron','copper','gold','redstone','lapis','diamond','emerald')},
+        'lit_redstone_ore','deepslate_lit_redstone_ore'}),
+    'overworld_vegetation': ('overworld', {
+        *{wood+'_'+part for wood in ('oak','spruce','birch','jungle','acacia','dark_oak','mangrove','cherry','pale_oak')
+          for part in ('log','leaves','wood')},
+        'short_grass','tall_grass','fern','large_fern','deadbush','cactus','reeds','bamboo','vine',
+        'dandelion','poppy','blue_orchid','allium','azure_bluet','red_tulip','orange_tulip','white_tulip',
+        'pink_tulip','oxeye_daisy','cornflower','lily_of_the_valley','sunflower','lilac','rose_bush','peony',
+        'leaf_litter','pink_petals','wildflowers','firefly_bush','sweet_berry_bush','brown_mushroom','red_mushroom',
+        'brown_mushroom_block','red_mushroom_block','mushroom_stem','pumpkin','melon_block',
+        'mangrove_roots','muddy_mangrove_roots'}),
+    'overworld_aquatic_vegetation': ('overworld', {
+        'kelp','kelp_plant','seagrass','tall_seagrass','sea_pickle','waterlily','lily_pad'}),
     'overworld_cave_decoration': ('overworld', {
         'moss_block','moss_carpet','azalea','flowering_azalea','hanging_roots',
         'small_dripleaf_block','big_dripleaf','spore_blossom','pointed_dripstone',
@@ -66,6 +81,7 @@ def main():
     rows = []
     nether_features = defaultdict(Counter)
     components = defaultdict(Counter)
+    component_blocks = defaultdict(lambda: defaultdict(Counter))
     seen = set()
     with tempfile.TemporaryDirectory(prefix='perlite-benchmark-') as tmp:
         for path in paths:
@@ -113,6 +129,11 @@ def main():
                         if reference_states:
                             c['permutation_positions'] += 1
                             c['permutations_matched'] += expected == generated and reference_states[pos] == actual_states[pos]
+                        if want:
+                            component_blocks[name][expected]['reference'] += 1
+                        if got:
+                            component_blocks[name][generated]['generated'] += 1
+                            component_blocks[name][generated]['matched'] += expected == generated
             row = dict(fixture=path.name,dimension=dimension,seed=seed,chunk=[x,z],structure=fixture.get('structure'),**result)
             rows.append(row)
             totals[dimension].update(result)
@@ -141,8 +162,15 @@ def main():
     for name,c in sorted(components.items()):
         print(f'  Component {name}: {c["matched"]}/{c["union"]} union '
               + (f'({c["matched"]/c["union"]:.4%})' if c['union'] else '(no observations)'))
+    block_report = {
+        component: {
+            name: dict(reference=c['reference'], generated=c['generated'], matched=c['matched'],
+                       union=c['reference'] + c['generated'] - c['matched'])
+            for name,c in sorted(counts.items())
+        } for component,counts in sorted(component_blocks.items())
+    }
     if args.output:
-        args.output.write_text(json.dumps({'perlite_mode':'structured','measurement':'primary block identifiers at all positions and primary permutations where captured; construction-marker union is a proxy','chunks':rows,'totals':dict(totals),'nether_feature_markers':feature_report,'component_markers':dict(components)},indent=2)+'\n',encoding='utf-8')
+        args.output.write_text(json.dumps({'perlite_mode':'structured','measurement':'primary block identifiers at all positions and primary permutations where captured; construction-marker union is a proxy','chunks':rows,'totals':dict(totals),'nether_feature_markers':feature_report,'component_markers':dict(components),'component_block_markers':block_report},indent=2)+'\n',encoding='utf-8')
     return int(args.strict and any(r.get('permutations_matched', r['matched']) != r['positions'] for r in rows))
 
 
