@@ -225,7 +225,7 @@ namespace perlite {
             if (!s.Empty() && s.Same(stack) && s.count < limit) {
                 const int add = std::min<int>(left, limit - s.count);
                 s.count = static_cast<uint16_t>(s.count + add);
-                s.stackId = NewStackId();
+                if (s.stackId <= 0) s.stackId = NewStackId();
                 left -= add;
             }
         }
@@ -250,9 +250,19 @@ namespace perlite {
         s.count = static_cast<uint16_t>(s.count - count);
         if (s.count == 0)
             s = ItemStack{};
-        else
+        // A count-only mutation does not replace the surviving stack. Keep its ID
+        // so another in-flight action for the same stack is not rejected as stale.
+        else if (s.stackId <= 0)
             s.stackId = NewStackId();
         return true;
+    }
+
+    bool PlayerInventory::MatchesHeld(const proto::ItemV4& quoted) const {
+        const ItemStack& held = Held();
+        // Legacy/synthetic item-use packets may omit the snapshot entirely.
+        if (quoted.networkId == 0 && quoted.count == 0 && !quoted.stackId) return true;
+        return !held.Empty() && quoted.networkId == held.networkId && quoted.metadata == held.meta &&
+            (!quoted.stackId || *quoted.stackId <= 0 || *quoted.stackId == held.stackId);
     }
 
     int ArmorSlotFor(int16_t networkId) {
@@ -511,7 +521,8 @@ namespace perlite {
             case Action::Place: {
                 ItemStack* src = work.Resolve(a.source.slotType.containerId, a.source.slot);
                 ItemStack* dst = work.Resolve(a.destination.slotType.containerId, a.destination.slot);
-                if (!src || !dst || src == dst || !StackIdMatches(*src, a.source.stackId))
+                if (!src || !dst || src == dst || !StackIdMatches(*src, a.source.stackId) ||
+                    !StackIdMatches(*dst, a.destination.stackId))
                     return result;
                 if (bound(a.source.slotType.containerId,*src))return result;
                 if (a.destination.slotType.containerId == Container::FurnaceOutput || outputContainer(a.destination.slotType.containerId))
@@ -573,6 +584,7 @@ namespace perlite {
                     ItemStack out = *src;
                     out.count = a.count;
                     result.dropped.push_back(out);
+                    ++result.explicitDrops;
                 }
                 src->count = static_cast<uint16_t>(src->count - a.count);
                 if (src->count == 0)

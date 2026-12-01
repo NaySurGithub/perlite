@@ -98,6 +98,101 @@ int main(int argc, char** argv) {
     CHECK(inv.Give(incoming)==3);
     CHECK(inv.main[0].count==64);
     CHECK(inv.Give(incoming)==5);
+    // Consuming a placed block and picking up the same material change counts,
+    // not the identity of the surviving stack. Pipelined uses may quote an old count.
+    PlayerInventory held;
+    held.main[0] = held.MakeStack(id, 5);
+    const int32_t stableId = held.main[0].stackId;
+    auto snapshot = ToWire(held.Held());
+    for (int count = 4; count >= 1; --count) {
+        CHECK(held.MatchesHeld(snapshot));
+        CHECK(held.TakeHeld(1));
+        CHECK(held.Held().count == count && held.Held().stackId == stableId);
+    }
+    CHECK(held.Give(id, 2) == 0);
+    CHECK(held.Held().count == 3 && held.Held().stackId == stableId);
+    auto stale = snapshot; stale.stackId = stableId + 500;
+    CHECK(!held.MatchesHeld(stale));
+    auto wrong = snapshot; wrong.metadata = 1234;
+    CHECK(!held.MatchesHeld(wrong));
+    CHECK(!held.TakeHeld(4));
+    CHECK(held.Held().count == 3);
+    held.offActive = true;
+    CHECK(!held.MatchesHeld(snapshot));
+    CHECK(!held.TakeHeld(1));
+    CHECK(held.main[0].count == 3);
+    held.offhand = held.MakeStack(id, 2);
+    const int32_t offId = held.offhand.stackId;
+    CHECK(held.TakeHeld(1));
+    CHECK(held.offhand.count == 1 && held.offhand.stackId == offId);
+    CHECK(held.main[0].count == 3);
+    proto::InventorySlotPacket update;
+    update.windowId = proto::WindowIDVarint::Offhand;
+    update.slot = 0;
+    update.container.emplace().containerId = proto::ContainerSlotType::Offhand;
+    update.item = ToWire(held.offhand);
+    wire.clear(); CHECK(net::EncodeChecked(update, wire));
+    net::ReadStream slotRead(wire.data(), wire.size());
+    proto::InventorySlotPacket got;
+    CHECK(Read(slotRead, got) && slotRead.remaining() == 0);
+    CHECK(got.windowId == proto::WindowIDVarint::Offhand && got.slot == 0 && got.item.stackId == offId && got.item.count == 1);
+    CHECK(held.TakeHeld(1) && held.offhand.Empty());
+    CHECK(ToWire(held.offhand).networkId == 0 && !ToWire(held.offhand).stackId);
+    held.offActive = false;
+    CHECK(held.TakeHeld(3) && held.Held().Empty());
+    CHECK(!held.MatchesHeld(snapshot));
+    // Placement aliases are independent of ItemV4's network block hash.
+    for (const auto& pair : {std::pair{"wheat_seeds","wheat"}, {"beetroot_seeds","beetroot"},
+            {"carrot","carrots"}, {"potato","potatoes"}, {"melon_seeds","melon_stem"},
+            {"pumpkin_seeds","pumpkin_stem"}, {"torchflower_seeds","torchflower_crop"},
+            {"pitcher_pod","pitcher_crop"}, {"sweet_berries","sweet_berry_bush"},
+            {"redstone","redstone_wire"}, {"sugar_cane","reeds"}, {"string","trip_wire"},
+            {"repeater","unpowered_repeater"}, {"comparator","unpowered_comparator"},
+            {"cocoa_beans","cocoa"}, {"oak_sign","standing_sign"}, {"dark_oak_sign","darkoak_standing_sign"}}) {
+        CatalogItem item;
+        item.name = std::string("minecraft:") + pair.first; item.block = false;
+        const auto placed = catalog.PlacementBlockForItem(item, 0);
+        CHECK(placed != BlockRegistry::kAir);
+        CHECK(BlockRegistry::Instance().Name(placed) == std::string("minecraft:") + pair.second);
+        CHECK(catalog.KnownHash(BlockRegistry::Instance().Hash(placed)));
+    }
+    CHECK(catalog.PlacementBlockForItem(*stone, 0) != BlockRegistry::kAir);
+    CatalogItem invalid; invalid.name = "minecraft:wheat"; invalid.blockHash = stone->blockHash;
+    CHECK(catalog.PlacementBlockForItem(invalid, 0) == BlockRegistry::kAir);
+    invalid.name = "minecraft:beetroot";
+    CHECK(catalog.PlacementBlockForItem(invalid, 0) == BlockRegistry::kAir);
+    invalid.name = "minecraft:unknown_item"; invalid.blockHash = 1234567;
+    CHECK(catalog.PlacementBlockForItem(invalid, 0) == BlockRegistry::kAir);
+    // A stale destination must not partially commit a move or an earlier drop.
+    PlayerInventory slots;
+    slots.main[0] = slots.MakeStack(id, 5);
+    slots.main[1] = slots.MakeStack(id, 3);
+    proto::ItemStackRequest req;
+    req.requestId = -123;
+    proto::ItemStackRequestActionsEntry move;
+    move.typeId = proto::ItemStackRequestActionsEntryTypeId::Place;
+    move.count = 2;
+    move.source.slotType.containerId = proto::ContainerSlotType::Hotbar;
+    move.source.slot = 0; move.source.stackId = slots.main[0].stackId;
+    move.destination.slotType.containerId = proto::ContainerSlotType::Hotbar;
+    move.destination.slot = 1; move.destination.stackId = slots.main[1].stackId + 100;
+    req.actions = {move};
+    CHECK(!ApplyStackRequest(slots, req, false).ok);
+    CHECK(slots.main[0].count == 5 && slots.main[1].count == 3);
+    auto dropAction = drop;
+    dropAction.source.slot = 0; dropAction.source.stackId = slots.main[0].stackId; dropAction.count = 1;
+    req.actions = {dropAction, move};
+    CHECK(!ApplyStackRequest(slots, req, false).ok);
+    CHECK(slots.main[0].count == 5 && slots.main[1].count == 3);
+    req.actions = {dropAction};
+    auto dropped = ApplyStackRequest(slots, req, false);
+    CHECK(dropped.ok && dropped.explicitDrops == 1 && dropped.dropped.size() == 1);
+    CHECK(dropped.dropped[0].count == 1 && slots.main[0].count == 4 && slots.main[1].count == 3);
+    move.source.stackId = slots.main[0].stackId;
+    move.destination.stackId = slots.main[1].stackId;
+    req.actions = {move};
+    CHECK(ApplyStackRequest(slots, req, false).ok);
+    CHECK(slots.main[0].count == 2 && slots.main[1].count == 5);
     std::printf("Gameplay rules, pickup capacity and packet tests: %d failures\n",g_failed);
     return g_failed?1:0;
 }

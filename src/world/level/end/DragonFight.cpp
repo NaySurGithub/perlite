@@ -408,7 +408,7 @@ namespace perlite {
             return false;
         if (!by.Creative()) {
             by.Inventory().TakeHeld(1);
-            by.SendSlot(by.Inventory().selected);
+            by.SendHeldSlot();
         }
         // Four crystals on the exit portal's rim bring the dragon back.
         if (by.DimensionId() != kEnd || !killed || respawnStage >= 0 || portalY < 0)

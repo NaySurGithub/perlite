@@ -47,7 +47,7 @@ namespace perlite {
     }
 
     void Session::SetPosition(double x, double y, double z, float p, float yawValue) {
-        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || !std::isfinite(p) || !std::isfinite(yawValue))
             return;
         if (std::abs(x) > 3.0e7 || std::abs(z) > 3.0e7 || std::abs(y) > 1.0e5)
             return;
@@ -73,6 +73,10 @@ namespace perlite {
         proto::PlayerAuthInputPacket in;
         if (!Decode(body, in) || (state != State::InGame && state != State::Loading))
             return;
+        if (in.tick != 0) {
+            if (in.tick <= lastAuthInputTick) return;
+            lastAuthInputTick = in.tick;
+        }
         inputTick = in.tick;
         const double previousY = posY;
         SetPosition(in.position.x, in.position.y, in.position.z, in.pitch, in.yaw);
@@ -115,6 +119,7 @@ namespace perlite {
 
     void Session::Teleport(double x, double y, double z) {
         StopBreaking();
+        StopUsing();
         lastMoveX = x;
         lastMoveZ = z;
         posX = x;

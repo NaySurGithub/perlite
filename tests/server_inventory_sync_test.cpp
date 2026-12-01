@@ -38,6 +38,7 @@ int main() {
     const CatalogItem* dirt = BlockCatalog::Instance().ItemByName("minecraft:dirt");
     const CatalogItem* bread = BlockCatalog::Instance().ItemByName("minecraft:bread");
     CHECK(dirt && bread);
+    if (!dirt || !bread) return 1;
     a->Inventory().main[0] = a->Inventory().MakeStack(dirt->networkId, 5);
     a->Inventory().main[1] = a->Inventory().MakeStack(bread->networkId, 3);
     const int surface = static_cast<int>(std::floor(a->Y() - 1.62)) - 1;
@@ -50,11 +51,48 @@ int main() {
     use.blockPosition = {static_cast<int>(a->X()) + 2, surface, static_cast<int>(a->Z())};
     use.face = 1;
     use.hotbarSlot = 0;
+    use.heldItem = ToWire(a->Inventory().main[0]);
+    const int32_t placementId = a->Inventory().main[0].stackId;
     place.transaction.transactionData = use;
+    alice.Take<proto::InventorySlotPacket>();
     alice.Send(place);
     alice.Settle(2);
     std::printf("after place: dirt %d\n", a->Inventory().main[0].count);
     CHECK(a->Inventory().main[0].count == 4);
+    CHECK(a->Inventory().main[0].stackId == placementId);
+    CHECK(BlockRegistry::Instance().Name(server.BlockAt(0, use.blockPosition.x, surface + 1, use.blockPosition.z)) == "minecraft:dirt");
+    bool sawAuthoritativeSlot = false;
+    for (const auto& slot : alice.Take<proto::InventorySlotPacket>())
+        if (slot.windowId == proto::WindowIDVarint::Inventory && slot.slot == 0 &&
+            slot.item.count == 4 && slot.item.stackId == placementId) sawAuthoritativeSlot = true;
+    CHECK(sawAuthoritativeSlot);
+    // Same occupied target: reject the prediction without consuming a second block.
+    alice.Send(place);
+    alice.Settle(2);
+    CHECK(a->Inventory().main[0].count == 4 && a->Inventory().main[0].stackId == placementId);
+    CHECK(!alice.Take<proto::InventorySlotPacket>().empty());
+    // Empty offhand must not fall back to consuming the main-hand block.
+    auto emptyOff = use;
+    emptyOff.hand = proto::TransactionUseItemHand::OffHand;
+    emptyOff.heldItem = {};
+    emptyOff.blockPosition.z += 1;
+    place.transaction.transactionData = emptyOff;
+    alice.Send(place); alice.Settle(2);
+    CHECK(a->Inventory().main[0].count == 4);
+    CHECK(BlockRegistry::Instance().Name(server.BlockAt(0, emptyOff.blockPosition.x, surface + 1, emptyOff.blockPosition.z)) == "minecraft:air");
+    // Real offhand placement updates the offhand window rather than decrementing the hotbar.
+    a->Inventory().offhand = a->Inventory().MakeStack(dirt->networkId, 2);
+    emptyOff.heldItem = ToWire(a->Inventory().offhand);
+    place.transaction.transactionData = emptyOff;
+    alice.Take<proto::InventorySlotPacket>();
+    alice.Send(place); alice.Settle(2);
+    CHECK(a->Inventory().main[0].count == 4 && a->Inventory().offhand.count == 1);
+    CHECK(BlockRegistry::Instance().Name(server.BlockAt(0, emptyOff.blockPosition.x, surface + 1, emptyOff.blockPosition.z)) == "minecraft:dirt");
+    bool sawOffhand = false;
+    for (const auto& slot : alice.Take<proto::InventorySlotPacket>())
+        if (slot.windowId == proto::WindowIDVarint::Offhand && slot.slot == 0 && slot.item.count == 1) sawOffhand = true;
+    CHECK(sawOffhand);
+
 
     proto::InventoryTransactionPacket eat;
     eat.transaction.transactionType = proto::TransactionTransactionType::ItemUse;

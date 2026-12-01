@@ -93,8 +93,10 @@ namespace perlite {
         if (t.transaction.transactionType == proto::TransactionTransactionType::Normal) {
             // Throwing the held item (Q outside the inventory screen) arrives as a normal transaction: an
             // inventory slot that loses items plus a world-interaction action carrying what was thrown.
-            if (isVisitor || dead || gameMode == 6)
+            if (isVisitor || dead || gameMode == 6 || awaitingDimensionAck) {
+                SendInventory();
                 return;
+            }
             const proto::TransactionActionsEntry* fromSlot = nullptr;
             const proto::TransactionActionsEntry* thrown = nullptr;
             for (const proto::TransactionActionsEntry& a : t.transaction.actions) {
@@ -103,8 +105,10 @@ namespace perlite {
                 else if (a.sourceType == proto::TransactionActionsEntrySourceType::Container && a.windowId.value_or(-1) == 0)
                     fromSlot = &a;
             }
-            if (!thrown || !fromSlot || fromSlot->slot >= PlayerInventory::kMainSlots || thrown->newItem.count == 0)
+            if (!thrown || !fromSlot || fromSlot->slot >= PlayerInventory::kMainSlots || thrown->newItem.count == 0) {
+                SendInventory();
                 return;
+            }
             ItemStack& slot = inventory.main[fromSlot->slot];
             const int count = thrown->newItem.count;
             const auto& old = fromSlot->oldItem;
@@ -120,11 +124,14 @@ namespace perlite {
             }
             ItemStack drop = slot;
             drop.count = static_cast<uint16_t>(count);
+            // Cancel the requested drop before touching the source slot. Returning the
+            // item to an arbitrary free inventory slot is not equivalent to a rollback.
+            if (server.HookItemDrop(*this, drop)) { SendInventory(); return; }
             slot.count = static_cast<uint16_t>(slot.count - count);
             if (slot.count == 0)
                 slot = ItemStack{};
             lastActive = std::chrono::steady_clock::now();
-            server.DropFromPlayer(*this, drop);
+            server.DropFromPlayer(*this, drop, false);
             SendInventory();
             return;
         }
@@ -137,9 +144,10 @@ namespace perlite {
             if (!on || isVisitor || gameMode == 6 || dead)
                 return;
             lastActive = std::chrono::steady_clock::now();
-            if (on->hotbarSlot >= 0 && on->hotbarSlot < PlayerInventory::kHotbar)
-                inventory.selected = on->hotbarSlot;
+            if (on->hotbarSlot < 0 || on->hotbarSlot >= PlayerInventory::kHotbar) { SendInventory(); return; }
+            SelectHotbar(on->hotbarSlot);
             HandScope hand(*this, on->hand == 1);
+            if (!inventory.MatchesHeld(on->heldItem)) { SendInventory(); return; }
             if (on->actionType == proto::TransactionTransactionDataCase1ActionType::Attack) {
                 const ItemStack held = inventory.Held();
                 lastAttackItem = held;
@@ -170,13 +178,20 @@ namespace perlite {
         }
         if (t.transaction.transactionType == proto::TransactionTransactionType::ItemRelease) {
             const auto* release = std::get_if<proto::TransactionTransactionDataCase2>(&t.transaction.transactionData);
-            if (!release || dead)
+            if (!release || dead || isVisitor || gameMode == 6 || awaitingDimensionAck)
                 return;
             if (shieldUp) {
                 shieldUp = false;
                 dataDirty = true;
             }
             HandScope hand(*this, useTicks >= 0 ? useOff : release->hand == 1);
+            if (useTicks >= 0 && (inventory.selected != useSlot || inventory.Held().Empty() ||
+                    inventory.Held().networkId != useItem || inventory.Held().stackId != useStackId ||
+                    inventory.Held().meta != useMeta)) {
+                StopUsing();
+                SendHeldSlot();
+                return;
+            }
             if (useTicks >= 0 && ItemNameOf(useItem) == "minecraft:bow") {
                 ReleaseBow();
             } else if (release->actionType == proto::TransactionTransactionDataCase2ActionType::Consume && useTicks >= 0) {
@@ -197,51 +212,92 @@ namespace perlite {
             HandleItemUse(*use);
     }
 
-    void Session::HandleItemUse(const proto::TransactionUseItem& itemUse) {
-        const auto* use = &itemUse;
-        if (dead || awaitingDimensionAck || isVisitor || gameMode == 6) {
-            if (use->actionType == proto::TransactionUseItemActionType::BreakBlock)
-                CorrectBlock(use->blockPosition.x, use->blockPosition.y, use->blockPosition.z);
+    void Session::CorrectItemUse(const proto::TransactionUseItem& use) {
+        const auto& at = use.blockPosition;
+        // Guard the coordinate additions even when the packet itself is invalid.
+        if ((use.actionType == proto::TransactionUseItemActionType::ClickBlock ||
+             use.actionType == proto::TransactionUseItemActionType::BreakBlock) &&
+            std::abs(static_cast<int64_t>(at.x)) <= 30000001 && std::abs(static_cast<int64_t>(at.z)) <= 30000001 &&
+            std::abs(static_cast<int64_t>(at.y)) <= 100001) {
+            CorrectBlock(at.x, at.y, at.z);
+            static constexpr int offset[6][3] = {{0,-1,0},{0,1,0},{0,0,-1},{0,0,1},{-1,0,0},{1,0,0}};
+            if (use.actionType == proto::TransactionUseItemActionType::ClickBlock && use.face < 6) {
+                const int x = at.x + offset[use.face][0], y = at.y + offset[use.face][1], z = at.z + offset[use.face][2];
+                CorrectBlock(x, y, z);
+                CorrectBlock(x, y + 1, z);
+            }
+        }
+        SendInventory();
+    }
+
+    void Session::HandleItemUse(const proto::TransactionUseItem& use) {
+        if (dead || awaitingDimensionAck || isVisitor || gameMode == 6 ||
+            use.hotbarSlot < 0 || use.hotbarSlot >= PlayerInventory::kHotbar) {
+            CorrectItemUse(use);
             return;
         }
-        if (use->hotbarSlot >= 0 && use->hotbarSlot < PlayerInventory::kHotbar)
-            inventory.selected = use->hotbarSlot;
-        const auto& at = use->blockPosition;
+        SelectHotbar(use.hotbarSlot);
+        const auto& at = use.blockPosition;
         lastActive = std::chrono::steady_clock::now();
-        HandScope hand(*this, use->hand == proto::TransactionUseItemHand::OffHand &&
-                                  use->actionType != proto::TransactionUseItemActionType::BreakBlock);
-        switch (use->actionType) {
+        HandScope hand(*this, use.hand == proto::TransactionUseItemHand::OffHand &&
+                                  use.actionType != proto::TransactionUseItemActionType::BreakBlock);
+        if (!inventory.MatchesHeld(use.heldItem)) {
+            CorrectItemUse(use);
+            return;
+        }
+        const auto action = use.actionType;
+        if (action == proto::TransactionUseItemActionType::ClickBlock || action == proto::TransactionUseItemActionType::BreakBlock) {
+            const auto range = RangeOf(dimension);
+            if (!InReach(at.x, at.y, at.z) || at.y < range.minY || at.y > range.MaxY() ||
+                !server.World(dimension).Peek({at.x >> 4, at.z >> 4}) ||
+                (action == proto::TransactionUseItemActionType::ClickBlock && (use.face >= 6 ||
+                    !std::isfinite(use.clickPos.x) || !std::isfinite(use.clickPos.y) || !std::isfinite(use.clickPos.z)))) {
+                CorrectItemUse(use);
+                return;
+            }
+        }
+        switch (action) {
         case proto::TransactionUseItemActionType::BreakBlock:
             FinishBreaking(at.x, at.y, at.z);
             break;
-        case proto::TransactionUseItemActionType::ClickBlock:
-            if (server.HookPlayerUse(*this, at.x, at.y, at.z, use->face)) {
-                CorrectBlock(at.x, at.y, at.z);
-                SendInventory();
+        case proto::TransactionUseItemActionType::ClickBlock: {
+            if (server.HookPlayerUse(*this, at.x, at.y, at.z, use.face)) {
+                CorrectItemUse(use);
                 break;
             }
-            if (ItemNameOf(inventory.Held().networkId) != "minecraft:fishing_rod" && ThrowHeld())
+            // First interact with the block. Sneak-use with a held item bypasses its UI.
+            if (!(sneaking && !inventory.Held().Empty()) && server.UseBlock(*this, at.x, at.y, at.z)) {
+                SendHeldSlot();
                 break;
-            if ((sneaking && !inventory.Held().Empty()) || !server.UseBlock(*this, at.x, at.y, at.z)) {
-                if (!EquipHeldArmor()) {
-                    const ItemStack& held = inventory.Held();
-                    const std::string n = held.Empty() ? std::string() : ItemNameOf(held.networkId);
-                    if (n == "minecraft:fishing_rod") {
-                        fishing::UseRod(server, *this);
-                    } else if (!held.Empty() && (FoodOf(n) || n == "minecraft:bow")) {
-                        if (useTicks < 0)
-                            StartUsing();
-                    } else {
-                        server.PlayerPlace(*this, at.x, at.y, at.z, use->face, use->clickPos.x, use->clickPos.y, use->clickPos.z);
-                    }
-                }
+            }
+            if (ThrowHeld()) break;
+            const ItemStack& held = inventory.Held();
+            const auto* item = held.Empty() ? nullptr : BlockCatalog::Instance().ItemById(held.networkId);
+            const std::string n = item ? item->name : std::string();
+            const bool placeable = item && BlockCatalog::Instance().PlacementBlockForItem(*item, held.meta) != BlockRegistry::kAir;
+            if (placeable || (item && !FoodOf(n) && n != "minecraft:bow" && n != "minecraft:shield" && ArmorSlotFor(held.networkId) < 0)) {
+                if (server.PlayerPlace(*this, at.x, at.y, at.z, use.face, use.clickPos.x, use.clickPos.y, use.clickPos.z)) break;
+                // Plantable food can also be eaten when it cannot be planted.
+                if (placeable && !FoodOf(n)) break;
+            }
+            if (n == "minecraft:shield") {
+                shieldUp = true;
+                shieldOff = inventory.offActive;
+                dataDirty = true;
+            } else if (!placeable && EquipHeldArmor()) {
+                break;
+            } else if (FoodOf(n) || n == "minecraft:bow") {
+                if (useTicks < 0) StartUsing();
+                SendHeldSlot();
+            } else {
+                CorrectItemUse(use);
             }
             break;
+        }
         case proto::TransactionUseItemActionType::ClickAir:
-            if (ThrowHeld())
-                break;
+            if (ThrowHeld()) break;
             if (!inventory.Held().Empty() && ItemNameOf(inventory.Held().networkId) == "minecraft:bucket") {
-                server.UseBucket(*this, "minecraft:bucket", false, 0, 0, 0, -1);
+                if (!server.UseBucket(*this, "minecraft:bucket", false, 0, 0, 0, -1)) SendHeldSlot();
                 break;
             }
             if (!inventory.Held().Empty() && ItemNameOf(inventory.Held().networkId) == "minecraft:shield") {
@@ -250,8 +306,7 @@ namespace perlite {
                 dataDirty = true;
                 break;
             }
-            if (!EquipHeldArmor() && useTicks < 0)
-                StartUsing();
+            if (!EquipHeldArmor() && useTicks < 0) StartUsing();
             break;
         default:
             break;
@@ -291,13 +346,14 @@ namespace perlite {
         }
         const std::string n = ItemNameOf(held.networkId);
         useOff = inventory.offActive;
+        useStackId = held.stackId;
+        useMeta = held.meta;
         if (n == "minecraft:bow") {
             bool ammo = gameMode == 1;
             for (const ItemStack& s : inventory.main)
-                if (!s.Empty() && ItemNameOf(s.networkId) == "minecraft:arrow")
+                if (!s.Empty() && ItemNameOf(s.networkId).ends_with("arrow"))
                     ammo = true;
-            if (!ItemNameOf(inventory.offhand.networkId).empty() &&
-                ItemNameOf(inventory.offhand.networkId) == "minecraft:arrow")
+            if (!inventory.offhand.Empty() && ItemNameOf(inventory.offhand.networkId).ends_with("arrow"))
                 ammo = true;
             if (!ammo)
                 return;
@@ -320,6 +376,8 @@ namespace perlite {
         useTicks = -1;
         useSlot = -1;
         useItem = 0;
+        useStackId = 0;
+        useMeta = 0;
     }
 
     void Session::ReleaseBow() {
@@ -400,10 +458,11 @@ namespace perlite {
     void Session::FinishUsing() {
         HandScope hand(*this, useOff);
         ItemStack& held = inventory.HeldRef();
-        if (held.Empty() || held.networkId != useItem) {
+        if (held.Empty() || held.networkId != useItem || held.stackId != useStackId || held.meta != useMeta || inventory.selected != useSlot) {
             StopUsing();
             return;
         }
+        const int16_t consumedItem = held.networkId;
         const std::string n = ItemNameOf(held.networkId);
         const FoodInfo* f = FoodOf(n);
         const uint16_t potion = held.meta;
@@ -486,11 +545,7 @@ namespace perlite {
             }
         }
         if (gameMode != 1) {
-            held.count = static_cast<uint16_t>(held.count - 1);
-            if (held.count == 0)
-                held = ItemStack{};
-            else
-                held.stackId = inventory.NewStackId();
+            inventory.TakeHeld(1);
             if (f->leftover) {
                 const CatalogItem* rest = BlockCatalog::Instance().ItemByName(f->leftover);
                 if (rest) {
@@ -507,7 +562,7 @@ namespace perlite {
             SendInventory();
         }
         for (Session* s : server.PlayersIn(dimension)) {
-            s->MobEvent(runtimeId, 57, static_cast<int>(held.networkId) << 16);
+            s->MobEvent(runtimeId, 57, static_cast<int>(static_cast<uint32_t>(static_cast<uint16_t>(consumedItem)) << 16));
             s->PlaySound("Burp", posX, posY, posZ);
         }
         attributesDirty = true;
@@ -538,21 +593,26 @@ namespace perlite {
         if (type < 0)
             return false;
         const auto now = server.TickCount();
-        if (type == projectile::EnderPearl && now < pearlReadyAt)
+        if (type == projectile::EnderPearl && now < pearlReadyAt) {
+            SendHeldSlot();
             return true;
+        }
         const double yawRad = static_cast<double>(yaw) * 3.14159265358979323846 / 180.0;
         const double pitchRad = static_cast<double>(aimPitch) * 3.14159265358979323846 / 180.0;
         const double dirX = -std::sin(yawRad) * std::cos(pitchRad), dirY = -std::sin(pitchRad),
                      dirZ = std::cos(yawRad) * std::cos(pitchRad);
-        server.MobsIn(dimension).SpawnProjectile(type, posX + dirX * 0.3, posY - 0.1 + dirY * 0.3, posZ + dirZ * 0.3, dirX * speed,
-                                      dirY * speed, dirZ * speed, runtimeId);
+        if (!server.MobsIn(dimension).SpawnProjectile(type, posX + dirX * 0.3, posY - 0.1 + dirY * 0.3,
+                posZ + dirZ * 0.3, dirX * speed, dirY * speed, dirZ * speed, runtimeId)) {
+            SendHeldSlot();
+            return true;
+        }
         if (type == projectile::EnderPearl)
             pearlReadyAt = now + 20;
         for (Session* s : server.PlayersIn(dimension))
             s->PlaySound("Throw", posX, posY, posZ);
         if (gameMode != 1) {
             inventory.TakeHeld(1);
-            SendSlot(inventory.selected);
+            SendHeldSlot();
         }
         lastActive = std::chrono::steady_clock::now();
         return true;

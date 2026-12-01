@@ -742,11 +742,16 @@ namespace perlite {
             s->ShowItem(itemEntities.back());
     }
 
-    void Server::DropFromPlayer(Session& by, const ItemStack& stack) {
-        if (HookItemDrop(by, stack)) {
-            by.Inventory().Give(stack);
+    void Server::DropFromPlayer(Session& by, const ItemStack& original, bool checkHook) {
+        ItemStack stack = original;
+        if (stack.Empty()) return;
+        if (checkHook && HookItemDrop(by, stack)) {
+            const int remaining = by.Inventory().Give(stack);
             by.SendInventory();
-            return;
+            if (remaining == 0) return;
+            // Forced overflow cannot be put back in a full inventory. Keep the
+            // remainder as a world item rather than destroying it.
+            stack.count = static_cast<uint16_t>(remaining);
         }
         // Thrown the way the player looks, up or down too, with a little scatter, from just below the eyes.
         static std::mt19937 rng{std::random_device{}()};
@@ -1505,7 +1510,8 @@ namespace perlite {
 
     void Server::SendBlockTo(Session& to, int x, int y, int z) {
         ChunkManager& w = World(to.DimensionId());
-        if (!w.Peek({x >> 4, z >> 4}))
+        const auto range = RangeOf(to.DimensionId());
+        if (y < range.minY || y > range.MaxY() || !w.Peek({x >> 4, z >> 4}))
             return;
         to.SendBlockUpdate(x, y, z, BlockRegistry::Instance().Hash(w.GetBlock(x, y, z)));
         to.SendBlockUpdate(x, y, z, BlockRegistry::Instance().Hash(w.GetLiquid(x, y, z)), 1);

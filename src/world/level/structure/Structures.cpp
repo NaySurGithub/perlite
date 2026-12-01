@@ -1131,8 +1131,12 @@ namespace perlite::structure {
                         continue;
                     const int lx = wx - baseX, lz = wz - baseZ;
                     int wy = p.y + b.y;
-                    if (p.terrainMatching)
-                        wy = surface[static_cast<size_t>(lx * 16 + lz)] - 1 + b.y;
+                    if (p.terrainMatching) {
+                        // Legacy village roads project onto terrain, not tree canopies
+                        // or plants placed during the decoration pass.
+                        const int groundHeight = p.legacy && probe.generatedGround ? probe.generatedGround(wx,wz) : surface[static_cast<size_t>(lx * 16 + lz)];
+                        wy = groundHeight - 1 + b.y;
+                    }
                     if (wy < probe.minY || wy > probe.maxY)
                         continue;
                     uint16_t block = palette[b.state];

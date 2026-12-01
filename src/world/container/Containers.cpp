@@ -344,7 +344,7 @@ namespace perlite {
                     c.timers[i] = 0;
                     if (!by.Creative()) {
                         by.Inventory().TakeHeld(1);
-                        by.SendSlot(by.Inventory().selected);
+                        by.SendHeldSlot();
                     }
                     return true;
                 }

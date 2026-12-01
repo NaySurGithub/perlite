@@ -4,9 +4,13 @@ The native Bedrock generator is **not** yet seed-for-seed equivalent to BDS.
 This update preserves the native generator, fixes full-resolution biome storage
 and point sampling, and offers an optional finite-area BDS world import.
 
-## Current-source rebase and forest adjustment
+## Village ground projection and feature coverage
 
-The latest revision uses the supplied current source base and retains earlier terrain changes and the new strict permutation benchmark. See [the rebase verification notes](terrain-current-base-rebase-notes.md) and its primary/permutation reports for current scores and test limitations. Earlier measurements below are historical.
+See [this revision's verification notes](terrain-village-projection-acacia-notes.md) for the latest primary and permutation reports, test results, and remaining discrepancies.
+
+## Current-source rebase and forest adjustment (historical revision)
+
+The previous revision uses the supplied current source base and retains earlier terrain changes and the new strict permutation benchmark. See [the rebase verification notes](terrain-current-base-rebase-notes.md) and its primary/permutation reports for current scores and test limitations. Earlier measurements below are historical.
 
 ## Ore exposure and Nether small vegetation (historical revision)
 
