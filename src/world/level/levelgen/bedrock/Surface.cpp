@@ -113,11 +113,13 @@ namespace perlite::bedrock {
         return sum;
     }
 
-    std::array<float, 256> PerlinSimplex::Region(int chunkX, int chunkZ) const {
+    std::array<float, 256> PerlinSimplex::Region(int chunkX, int chunkZ) const { return Region(chunkX,chunkZ,0.125f); }
+
+    std::array<float, 256> PerlinSimplex::Region(int chunkX, int chunkZ, float scale) const {
         std::array<float, 256> buffer{};
         float frequency = 1.0f;
         for (const auto& l : levels) {
-            l.AddRegion(buffer, static_cast<float>(chunkX * 16), static_cast<float>(chunkZ * 16), frequency * 0.125f, 0.55f / frequency);
+            l.AddRegion(buffer, static_cast<float>(chunkX * 16), static_cast<float>(chunkZ * 16), frequency * scale, 0.55f / frequency);
             frequency *= 0.5f;
         }
         return buffer;

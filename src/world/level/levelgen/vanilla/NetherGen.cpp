@@ -27,6 +27,23 @@ namespace perlite::vanilla {
         for (int i = 0; i < 256; ++i) perm[i + 256] = perm[i];
     }
 
+    float LegacyDimensionOctave::Sample(float x, float y, float z) const {
+        x += origin[0]; y += origin[1]; z += origin[2];
+        const float fx = std::floor(x), fy = std::floor(y), fz = std::floor(z);
+        const int xi = static_cast<int>(std::fmod(fx,256.0f)) & 255;
+        const int yi = static_cast<int>(std::fmod(fy,256.0f)) & 255;
+        const int zi = static_cast<int>(std::fmod(fz,256.0f)) & 255;
+        x -= fx; y -= fy; z -= fz;
+        const int a = perm[xi]+yi,b=perm[xi+1]+yi;
+        auto g = [&](int xo,int yo,int zo) {
+            return bedrock::Gradient(perm[perm[(xo?b:a)+yo]+zi+zo],x-xo,y-yo,z-zo);
+        };
+        const float u=bedrock::Fade(x),v=bedrock::Fade(y),w=bedrock::Fade(z);
+        auto plane = [&](int zo) {return bedrock::Lerp(v,bedrock::Lerp(u,g(0,0,zo),g(1,0,zo)),
+                                                      bedrock::Lerp(u,g(0,1,zo),g(1,1,zo)));};
+        return bedrock::Lerp(w,plane(0),plane(1));
+    }
+
     void LegacyDimensionOctave::Add(std::span<float> out, int width, int height, int cx, int cz,
                                     float horizontal, float vertical, float frequency) const {
         const float xs = horizontal * frequency, ys = vertical * frequency;
@@ -258,13 +275,17 @@ namespace perlite::vanilla {
         return result;
     }
 
-    NetherBedrockLayers NetherBedrock(int chunkX, int chunkZ) {
-        NetherBedrockLayers layers;
+    bedrock::MersenneTwister NetherChunkRandom(int chunkX, int chunkZ) {
         // Unlike the Overworld surface pass, the Nether uses the full large
         // coordinate constants. Truncate only after the unsigned multiply/add.
         const uint32_t chunkSeed = static_cast<uint32_t>(static_cast<uint64_t>(static_cast<int64_t>(chunkX)) * 341873128712ull +
                                                          static_cast<uint64_t>(static_cast<int64_t>(chunkZ)) * 132897987541ull);
-        bedrock::MersenneTwister random(chunkSeed);
+        return bedrock::MersenneTwister(chunkSeed);
+    }
+
+    NetherBedrockLayers NetherBedrock(int chunkX, int chunkZ) {
+        NetherBedrockLayers layers;
+        auto random = NetherChunkRandom(chunkX, chunkZ);
         for (auto& v : layers.floor) v = static_cast<uint8_t>(2 + random.NextInt(4));
         for (auto& v : layers.roof) v = static_cast<uint8_t>(1 + random.NextInt(5));
         return layers;
@@ -280,24 +301,21 @@ namespace perlite::vanilla {
         }
     }
 
-    void ApplyNetherBasaltSurface(std::span<const uint16_t, 128> substrate,
+    void ApplyNetherCappedSurface(std::span<const uint16_t, 128> substrate,
                                   std::span<uint16_t, 128> out, uint16_t foundation,
-                                  uint16_t basalt, uint16_t blackstone) {
-        // Capped surfaces reach at most three blocks into solid terrain. The
-        // vertical build limits are not treated as openings.
-        std::array<int, 128> above{};
-        int depth = 0;
-        for (int y = 127; y >= 0; --y) {
-            depth = substrate[y] == foundation ? depth + 1 : 0;
-            above[y] = depth;
-        }
-        depth = 0;
-        for (int y = 0; y < 128; ++y) {
-            depth = substrate[y] == foundation ? depth + 1 : 0;
-            const bool floor = above[y] > 0 && above[y] <= 3 && y + above[y] < 128;
-            const bool ceiling = depth > 0 && depth <= 3 && y - depth >= 0;
-            if (ceiling || (floor && out[y] != blackstone)) out[y] = basalt;
-            else if (!floor) out[y] = substrate[y];
+                                  uint16_t floor, uint16_t ceiling, int floorDepth,
+                                  int ceilingDepth, bool beach, uint16_t gravel, int seaLevel) {
+        // Read transitions only from the density substrate, never from a
+        // previously replaced cell. A build limit alone is not an opening.
+        std::copy(substrate.begin(), substrate.end(), out.begin());
+        for (int y = 1; y < 128; ++y) {
+            if (substrate[y] == foundation && substrate[y - 1] != foundation) {
+                for (int d = 0; d < ceilingDepth && y + d < 128 && substrate[y + d] == foundation; ++d)
+                    out[y + d] = ceiling;
+            } else if (substrate[y] != foundation && substrate[y - 1] == foundation) {
+                for (int d = 1; d <= floorDepth && y - d >= 0 && substrate[y - d] == foundation; ++d)
+                    out[y - d] = beach && y - d >= seaLevel - 5 && y - d <= seaLevel ? gravel : floor;
+            }
         }
     }
 
@@ -617,41 +635,56 @@ namespace perlite::vanilla {
             const bool thick = r.NextFloat() < 0.06f;
             const uint16_t stem = warped ? I().warpedStem : I().crimsonStem;
             const uint16_t hat = warped ? I().warpedWart : I().wartBlock;
+            const auto replaceable = [&](int px,int py,int pz) {
+                const auto block=v.Get(px,py,pz);
+                return block==BlockRegistry::kAir || block==I().crimsonRoots || block==I().warpedRoots ||
+                       block==I().sprouts || block==I().crimsonFungus || block==I().warpedFungus;
+            };
             const int radius = thick ? 1 : 0;
-            for (int dx = -radius; dx <= radius; dx++)
-                for (int dz = -radius; dz <= radius; dz++) {
-                    const bool corner = thick && std::abs(dx) == radius && std::abs(dz) == radius;
-                    for (int h = 0; h < height; h++)
-                        if (!corner || r.NextFloat() < 0.1f)
-                            if (v.Air(x + dx, y + h, z + dz) || v.Get(x + dx, y + h, z + dz) == (warped ? I().warpedRoots : I().crimsonRoots))
-                                v.Set(x + dx, y + h, z + dz, stem);
-                }
-            const int capTop = y + height;
-            const int capBottom = capTop - std::min(r.NextInt(1 + height / 3) + 5, height);
-            for (int py = capBottom; py <= capTop; py++) {
-                int capRadius = py < capTop - r.NextInt(3) ? 2 : 1;
-                if (height > 8 && py < capBottom + 4)
-                    capRadius = 3;
-                if (thick)
-                    capRadius++;
-                for (int dx = -capRadius; dx <= capRadius; dx++)
-                    for (int dz = -capRadius; dz <= capRadius; dz++) {
-                        const bool edgeX = std::abs(dx) == capRadius, edgeZ = std::abs(dz) == capRadius;
-                        if (edgeX && edgeZ && r.NextFloat() > 0.2f)
-                            continue;
-                        if (!v.Air(x + dx, py, z + dz))
-                            continue;
-                        if (py >= capTop - 1 || edgeX || edgeZ) {
-                            if (r.NextFloat() < 0.1f)
-                                v.Set(x + dx, py, z + dz, I().shroomlight);
-                            else
-                                v.Set(x + dx, py, z + dz, hat);
-                        } else if (!warped && r.NextFloat() < 0.1f) {
-                            // weeping vines under the cap
-                            for (int k = 0; k < 1 + r.NextInt(4) && v.Air(x + dx, py - 1 - k, z + dz); k++)
-                                v.Set(x + dx, py - 1 - k, z + dz, I().weepingVines);
-                        }
+            for (int dx=-radius;dx<=radius;++dx) for (int dz=-radius;dz<=radius;++dz) {
+                const bool corner=thick && std::abs(dx)==radius && std::abs(dz)==radius;
+                for(int h=0;h<height;++h)
+                    if(replaceable(x+dx,y+h,z+dz) && (!corner || r.NextFloat()<0.1f))
+                        v.Set(x+dx,y+h,z+dz,stem);
+            }
+            // Reconstruct the distinct BDS cap underside, interior and exterior
+            // placement paths. The cap height, not total stem height, controls
+            // the wider lower layers. Remaining cross-chunk RNG and vine state
+            // differences are tracked separately by the BDS fixture benchmark.
+            const int capHeight=std::min(r.NextInt(1+height/3)+5,height);
+            const int capTop=y+height, capBottom=capTop-capHeight;
+            const auto vines=[&](int px,int py,int pz,int chance) {
+                if(warped || r.NextInt(chance)!=0 || !v.Air(px,py-1,pz))return;
+                int len=r.NextInt(5);
+                if(r.NextInt(6)==0)len*=2;
+                if(r.NextInt(5)==0)len=1;
+                for(int i=0;i<len && v.Air(px,py-1-i,pz);++i)
+                    v.Set(px,py-1-i,pz,I().weepingVines);
+            };
+            for(int py=capBottom;py<=capTop;++py) {
+                int capRadius=py<capTop-r.NextInt(3)?2:1;
+                if(capHeight>=9 && py<capBottom+4)capRadius=3;
+                if(thick)++capRadius;
+                for(int dx=-capRadius;dx<=capRadius;++dx) for(int dz=-capRadius;dz<=capRadius;++dz) {
+                    const int px=x+dx,pz=z+dz;
+                    if(!replaceable(px,py,pz))continue;
+                    const bool edgeX=std::abs(dx)==capRadius,edgeZ=std::abs(dz)==capRadius;
+                    const bool inner=!edgeX&&!edgeZ&&py!=capTop;
+                    if(py<capBottom+3) {
+                        if(inner)continue;
+                        if(v.Get(px,py-1,pz)==hat)v.Set(px,py,pz,hat);
+                        else if(r.NextFloat()<0.15f) {v.Set(px,py,pz,hat);vines(px,py,pz,11);}
+                        continue;
                     }
+                    if(inner) {
+                        if(r.NextFloat()<0.1f)v.Set(px,py,pz,I().shroomlight);
+                        else if(r.NextFloat()<0.2f) {v.Set(px,py,pz,hat);vines(px,py,pz,10);}
+                    } else {
+                        const bool corner=edgeX&&edgeZ;
+                        if(r.NextFloat()<(corner?0.7f:0.98f)) {v.Set(px,py,pz,hat);vines(px,py,pz,corner?12:14);}
+                        else if(r.NextFloat()<0.02f)v.Set(px,py,pz,I().shroomlight);
+                    }
+                }
             }
         }
     }
@@ -678,12 +711,13 @@ namespace perlite::vanilla {
                 // Keep the existing independent seed of the still-approximate
                 // forest/delta vegetation pass until that pass is replaced.
                 index=4+(biome==wastes||biome==soulValley?1:0);
-                // Fungus forests: the huge fungi on every floor, and roots, sprouts and vines.
+                // Fungus forests: giant fungi and the existing vine stream.
                 if (biome == crimson || biome == warped) {
                     WorldRandom r = feature(9);
                     const bool w = biome == warped;
-                    // Retain the old patch stream independently of the new
-                    // fungus scatter until the small plants are native too.
+                    // Preserve the initial legacy draw schedule for the still
+                    // approximate vine generator. Small vegetation is handled
+                    // by independent native-seeded rules below.
                     WorldRandom old = r;
                     for (int n = 0; n < 8; n++) {
                         const int x=minX+rand16(old),z=minZ+rand16(old);
@@ -698,15 +732,13 @@ namespace perlite::vanilla {
                         if(v.BiomeAt(x,y,z)==biome) HugeFungus(v,shape,x,y,z,w);
                     }
                     r=old;
-                    for (int n = 0; n < 6; n++) {
-                        const int x = minX + rand16(r), z = minZ + rand16(r), y = r.NextInt(128);
-                        Patch(v, r, x, y, z, 64, 7, 3, [&](int px, int py, int pz) {
-                            if (!v.Air(px, py, pz) || v.Get(px, py - 1, pz) != (w ? id.warpedNylium : id.crimsonNylium))
-                                return;
-                            const int pick = r.NextInt(w ? 3 : 4);
-                            const uint16_t plant = w ? (pick == 0 ? id.sprouts : pick == 1 ? id.warpedFungus : id.warpedRoots)
-                                                     : (pick == 0 ? id.crimsonFungus : id.crimsonRoots);
-                            v.Set(px, py, pz, plant);
+                    // Consume the old patch draws, but do not place plants from
+                    // this compatibility stream; those now have their own rules.
+                    for(int n=0;n<6;++n) {
+                        const int x=minX+rand16(r),z=minZ+rand16(r),y=r.NextInt(128);
+                        Patch(v,r,x,y,z,64,7,3,[&](int px,int py,int pz){
+                            if(!v.Air(px,py,pz)||v.Get(px,py-1,pz)!=(w?id.warpedNylium:id.crimsonNylium))return;
+                            (void)r.NextInt(w?3:4);
                         });
                     }
                     for (int n = 0; n < 10; n++) {
@@ -739,6 +771,46 @@ namespace perlite::vanilla {
                     }
                 }
             }
+        // BDS 1.26.66.1 pack: rule-specific small vegetation follows the giant
+        // fungus replay. Each scatter has its own coordinate and feature stream.
+        // The counts, vertical extents and nested z/y/x triangular distribution
+        // are from the vanilla rules. Substrate and pass ordering remain partial.
+        struct PlantRule { const char* name; int biome,count,tries,minY; uint16_t block; };
+        const PlantRule plantRules[] = {
+            {"minecraft:crimson_feature",crimson,24,24,33,id.crimsonFungus},
+            {"minecraft:crimson_fungus_warped_feature",warped,1,24,33,id.crimsonFungus},
+            {"minecraft:crimson_roots_feature",crimson,80,64,0,id.crimsonRoots},
+            {"minecraft:crimson_roots_soul_sand_valley_feature",soulValley,1,64,0,id.crimsonRoots},
+            {"minecraft:crimson_roots_warped_feature",warped,1,64,0,id.crimsonRoots},
+            {"minecraft:nether_sprouts_feature_rules",warped,128,64,0,id.sprouts},
+            {"minecraft:warped_fungus_crimson_feature",crimson,2,24,33,id.warpedFungus},
+            {"minecraft:warped_fungus_feature",warped,20,24,33,id.warpedFungus},
+            {"minecraft:warped_roots_feature",warped,32,64,0,id.warpedRoots}
+        };
+        const auto level=static_cast<uint32_t>(bedrock::LevelSeed32(seed));
+        const auto multipliers=bedrock::LargeFeatureMultipliers(level);
+        for(int oz=-1;oz<=1;++oz)for(int ox=-1;ox<=1;++ox){
+            const int cx=chunkX+ox,cz=chunkZ+oz;
+            const uint32_t base=bedrock::DecorationSeed(level,multipliers,cx,cz);
+            for(const auto& rule:plantRules){
+                const auto salt=bedrock::FeatureRuleSeed(base,bedrock::FeatureRuleHash(rule.name));
+                bedrock::MersenneTwister scatter(salt),shape(salt);
+                auto triangle=[&](int radius){return shape.NextInt(radius+1)+shape.NextInt(radius+1)-radius;};
+                for(int n=0;n<rule.count;++n){
+                    const int x=cx*16+scatter.NextInt(16),z=cz*16+scatter.NextInt(16),y=rule.minY+scatter.NextInt(120-rule.minY);
+                    if(v.BiomeAt(x,y,z)!=rule.biome)continue;
+                    for(int k=0;k<rule.tries;++k){
+                        const int pz=z+triangle(8),py=y+triangle(4),px=x+triangle(8);
+                        // Single-block selection consumes a word even when
+                        // the sampled destination cannot accept the plant.
+                        (void)shape.NextInt(1);
+                        if(!v.Air(px,py,pz))continue;
+                        const auto below=v.Get(px,py-1,pz);
+                        if(below==id.warpedNylium||below==id.crimsonNylium||(rule.block!=id.sprouts&&below==id.soulSoil))v.Set(px,py,pz,rule.block);
+                    }
+                }
+            }
+        }
         NativeSoulSand(v,seed,soulValley);
     }
 }

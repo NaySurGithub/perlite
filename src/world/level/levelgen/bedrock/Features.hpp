@@ -4,6 +4,10 @@
 #include <memory>
 
 namespace perlite::bedrock {
+    class MersenneTwister;
+    // Decide whether this eligible ore cell must be tested for air exposure.
+    // Only fractional discard chances consume a random word.
+    bool OreRequiresExposureCheck(MersenneTwister& random, double discardChance);
     // World-independent simplex field used by the vanilla query.noise feature expressions.
     float FeatureMolangNoise(float x,float z);
     // An immutable, data-driven subset of BDS's feature and rule language. Unknown

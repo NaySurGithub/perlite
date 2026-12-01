@@ -20,6 +20,9 @@
 #include <unordered_map>
 
 namespace perlite::bedrock {
+    bool OreRequiresExposureCheck(MersenneTwister& random, double discardChance) {
+        return discardChance > 0.0 && (discardChance >= 1.0 || random.NextFloat() < discardChance);
+    }
     float FeatureMolangNoise(float x,float z) {
         // One fixed-seed 2D simplex octave: BDS query.noise, not world noise.
         static const auto noise=[] { MersenneTwister r(2345); return PerlinSimplex(r,1,false); }();
@@ -231,6 +234,7 @@ namespace perlite::bedrock {
             Coord x,y,z;
             int iterations=0;
             int noiseIterations=0;
+            bool plainsGrassCount=false;
             Scalar iterationExpr;
             double chance=1;
             bool biomeBeeChance=false;
@@ -244,7 +248,7 @@ namespace perlite::bedrock {
             bool project=false;
             std::string order="xzy";
             int Iterations(MersenneTwister& r)const{return iterationExpr.Valid()?std::clamp(iterationExpr.Sample(r),0,MaxIterations):iterations;}
-            bool Valid()const{return (iterations>0||noiseIterations>0||iterationExpr.Valid())&&x.type!=Coord::Unsupported&&y.type!=Coord::Unsupported&&z.type!=Coord::Unsupported;}
+            bool Valid()const{return (iterations>0||noiseIterations>0||plainsGrassCount||iterationExpr.Valid())&&x.type!=Coord::Unsupported&&y.type!=Coord::Unsupported&&z.type!=Coord::Unsupported;}
             static Distribution Parse(const V& d,bool) {
                 Distribution out;
                 out.iterationExpr=Scalar::Parse(d["iterations"],false);
@@ -252,6 +256,7 @@ namespace perlite::bedrock {
                     auto expr=d["iterations"].String();std::erase_if(expr,[](unsigned char c){return std::isspace(c);});
                     if(expr=="math.ceil(query.noise(variable.originx/80.0,variable.originz/80.0)*120.0)")out.noiseIterations=120;
                     else if(expr=="math.ceil(query.noise(variable.originx/80.0,variable.originz/80.0)*80.0)")out.noiseIterations=80;
+                    else if(expr=="(query.noise((variable.originx+8)/200.0,(variable.originz+8)/200.0)<-0.8)?5:10")out.plainsGrassCount=true;
                     else return out;
                 }
                 if(out.iterationExpr.type==Scalar::Constant) {out.iterations=static_cast<int>(std::clamp(out.iterationExpr.a,0.0,static_cast<double>(MaxIterations)));out.iterationExpr={};}
@@ -267,9 +272,9 @@ namespace perlite::bedrock {
                 }
                 else if(c.IsString()&&c.text=="variable.is_legacy ? 0.0 : 100.0")out.chance=1;
                 else if(c.IsString()&&c.text.starts_with("query.has_biome_tag('bee_habitat') ?")&&c.text.find("0.035")!=std::string::npos)out.biomeBeeChance=true;
-                else if(!c.IsNull()){out.iterations=0;out.noiseIterations=0;out.iterationExpr={};}
+                else if(!c.IsNull()){out.iterations=0;out.noiseIterations=0;out.plainsGrassCount=false;out.iterationExpr={};}
                 out.project=d["project_input_to_floor"].Bool();out.order=d["coordinate_eval_order"].String("xzy");
-                if(out.order.size()!=3||out.order.find('x')==std::string::npos||out.order.find('y')==std::string::npos||out.order.find('z')==std::string::npos){out.iterations=0;out.noiseIterations=0;out.iterationExpr={};}
+                if(out.order.size()!=3||out.order.find('x')==std::string::npos||out.order.find('y')==std::string::npos||out.order.find('z')==std::string::npos){out.iterations=0;out.noiseIterations=0;out.plainsGrassCount=false;out.iterationExpr={};}
                 return out;
             }
         };
@@ -514,6 +519,7 @@ namespace perlite::bedrock {
         std::vector<Rule> rules;
         size_t unsupported=0;
         int Iterations(const Distribution& d,IVec3 origin,MersenneTwister& r)const {
+            if(d.plainsGrassCount)return FeatureMolangNoise((origin.x+8)/200.0f,(origin.z+8)/200.0f)<-0.8f?5:10;
             if(!d.noiseIterations)return d.Iterations(r);
             const float n=FeatureMolangNoise(origin.x*(1.0f/80.0f),origin.z*(1.0f/80.0f));
             return std::clamp(static_cast<int>(std::ceil(n*d.noiseIterations)),0,MaxIterations);
@@ -833,9 +839,12 @@ namespace perlite::bedrock {
                                     if(a*a+b*b+c*c>=rr2 || !visited.insert(w.Key(q)).second)continue;
                                     const auto old=w.Get(q);
                                     for(const auto& rr:f.replace)if(old!=rr.block&&Matches(rr.allowed,old)) {
-                                        bool exposed=false;
-                                        if(f.discard>0)for(auto dir:kAllDirections)exposed|=Blocks::Get().IsAir(w.Get(q+Offset(dir)));
-                                        if(!exposed||r.NextFloat()>=f.discard)any|=w.Set(q,rr.block);
+                                        bool reject=false;
+                                        // The fractional chance draw precedes the neighbor
+                                        // lookup, even if this eligible cell is fully buried.
+                                        if(OreRequiresExposureCheck(r,f.discard))
+                                            for(auto dir:kAllDirections)reject|=Blocks::Get().IsAir(w.Get(q+Offset(dir)));
+                                        if(!reject)any|=w.Set(q,rr.block);
                                         break;
                                     }
                                 }
@@ -1027,13 +1036,52 @@ namespace perlite::bedrock {
                             return spike(p,floor&&(!ceiling||r.NextBoolean())?1:-1,1+r.NextInt(3),true);
                         }
                         if(!OpenFor(w,p,true,false))return false;
-                        const int radius=kind==Feature::LargeDripstone?2+r.NextInt(4):2+r.NextInt(3);
+                        if(kind==Feature::LargeDripstone){
+                            // Treat the large formation separately from pointed-dripstone clusters.
+                            // Find opposing cave surfaces, then grow solid, tapered formations
+                            // from the two supports. Never replace existing non-host solid blocks.
+                            // Radius/shape sampling is an approximation, not the native BDS
+                            // implementation; the reference marker benchmark tracks its error.
+                            const auto boundary=[&](IVec3 pos,int dir,int reach)->std::optional<IVec3>{
+                                for(int i=0;i<=reach;++i){
+                                    const auto q=pos.Up(i*dir);
+                                    if(!w.Inside(q)||!w.Raw(q)||!OpenFor(w,q,true,false))return {};
+                                    const auto support=w.Get(q.Up(dir));
+                                    if(blocks.NameIs(support,"minecraft:stone")||blocks.NameIs(support,"minecraft:deepslate")||blocks.NameIs(support,"minecraft:dripstone_block")||blocks.NameIs(support,"minecraft:tuff"))return q;
+                                    if(blocks.Entry(support).solid)return {};
+                                }
+                                return {};
+                            };
+                            const auto floor=boundary(p,-1,30), ceiling=boundary(p,1,30);
+                            if(!floor||!ceiling)return false;
+                            const int cavity=ceiling->y-floor->y+1;
+                            const int radius=std::min(3+r.NextInt(17),cavity/3);
+                            if(radius<2)return false;
+                            const float scale=.4f+1.6f*r.NextFloat();
+                            bool placed=false;
+                            for(int dir:{1,-1}){
+                                const auto base=dir>0?*floor:*ceiling;
+                                const float blunt=.3f+.7f*r.NextFloat();
+                                for(int dx=-radius;dx<=radius;++dx)for(int dz=-radius;dz<=radius;++dz){
+                                    const float dist=std::sqrt(static_cast<float>(dx*dx+dz*dz))/radius;
+                                    if(dist>=1)continue;
+                                    const int height=std::min(cavity/2,static_cast<int>(radius*scale*std::pow(1-dist,1.0f+blunt)));
+                                    auto q=boundary(base+IVec3{dx,0,dz},-dir,4);
+                                    if(!q||height<1)continue;
+                                    const auto support=q->Up(-dir);
+                                    w.Set(support,rock);
+                                    for(int i=0;i<height;++i){const auto at=q->Up(i*dir);if(!w.Inside(at)||!OpenFor(w,at,true,false))break;placed|=w.Set(at,rock);}
+                                }
+                            }
+                            return placed;
+                        }
+                        const int radius=2+r.NextInt(3);
                         bool any=false;
                         for(int dx=-radius;dx<=radius;++dx)for(int dz=-radius;dz<=radius;++dz){
                             if(dx*dx+dz*dz>radius*radius||r.NextFloat()>.65f)continue;
                             for(int dir:{1,-1}){
                                 auto q=SnapTo(w,p+IVec3{dx,0,dz},-dir,6,true,false,{});if(!q)continue;
-                                any|=spike(*q,dir,1+r.NextInt(kind==Feature::LargeDripstone?7:4),true);
+                                any|=spike(*q,dir,1+r.NextInt(4),true);
                             }
                         }
                         return any;
@@ -1236,12 +1284,10 @@ namespace perlite::bedrock {
                             for(const auto& rule:rules)if(rule.pass==pass)run(rule,biome,&lastOrigin);
                         }
                     }else if(!outer) {
-                        for(const auto& rule:rules)if(rule.pass==pass) {
-                            const auto feature=features.find(rule.feature);
-                            if(rule.volumeBiome||(feature!=features.end()&&feature->second.kind==Feature::Sediment)) {
-                                for(int biome:biomes)run(rule,biome);
-                            }else run(rule,-1);
-                        }
+                        // Restart the rule stream per eligible biome in the
+                        // remaining passes as well, rather than sharing shape
+                        // draws across unrelated biome regions.
+                        for(int biome:biomes)for(const auto& rule:rules)if(rule.pass==pass)run(rule,biome);
                     }
                 }
             }

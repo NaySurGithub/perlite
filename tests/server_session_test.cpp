@@ -1235,7 +1235,7 @@ int main(int argc, char** argv) {
             in.inputData = {proto::InputData::BlockAction, proto::InputData::ItemInteract};
             in.transaction.emplace();
             in.transaction->data.actionType = proto::TransactionUseItemActionType::BreakBlock;
-            in.transaction->data.blockPosition = br.position;
+            in.transaction->data.blockPosition = {br.position.x, br.position.y, br.position.z};
             carol.Send(in);
             carol.Settle();
             const auto items = carol.Take<proto::AddItemEntityPacket>();

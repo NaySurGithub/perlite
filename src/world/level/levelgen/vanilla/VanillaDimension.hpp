@@ -1,6 +1,7 @@
 #pragma once
 #include "world/level/levelgen/Generator.hpp"
 #include "world/level/levelgen/vanilla/DensityFunction.hpp"
+#include "world/level/levelgen/vanilla/NetherGen.hpp"
 #include "world/level/levelgen/vanilla/VanillaAquifer.hpp"
 #include "world/level/levelgen/vanilla/VanillaMaterials.hpp"
 #include "world/level/structure/Structures.hpp"
@@ -82,7 +83,8 @@ namespace perlite::vanilla {
         };
         std::vector<NetherPoint> netherPoints;
         std::shared_ptr<const LegacyNetherClimate> netherClimate;
-        std::shared_ptr<const bedrock::PerlinSimplex> netherSurfaceAdjustment;
+        std::vector<LegacyDimensionOctave> netherCappedMaterials;
+        std::shared_ptr<const bedrock::PerlinSimplex> netherSurfaceAdjustment, netherSurfaceDepth;
         int endCenter = 0, endHighlands = 0, endMidlands = 0, endIslands = 0, endBarrens = 0;
     };
 }

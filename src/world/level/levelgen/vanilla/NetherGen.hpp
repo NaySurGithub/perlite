@@ -16,6 +16,7 @@ namespace perlite::vanilla {
         std::array<float, 3> origin{};
         std::array<int, 512> perm{};
         explicit LegacyDimensionOctave(bedrock::MersenneTwister& random, bool reverseOrigin = false);
+        float Sample(float x, float y, float z) const;
         void Add(std::span<float> out, int width, int height, int cx, int cz,
                  float horizontal, float vertical, float frequency) const;
     };
@@ -68,6 +69,7 @@ namespace perlite::vanilla {
     struct NetherBedrockLayers {
         std::array<uint8_t, 256> floor{}, roof{}; // x-major, z-minor
     };
+    bedrock::MersenneTwister NetherChunkRandom(int chunkX, int chunkZ);
     NetherBedrockLayers NetherBedrock(int chunkX, int chunkZ);
 
     // Forest material pass runs against the unmodified density column. Bedrock
@@ -75,12 +77,12 @@ namespace perlite::vanilla {
     void ApplyNetherForestSurface(std::span<const uint16_t, 128> substrate,
                                   std::span<uint16_t, 128> out, uint16_t foundation,
                                   uint16_t lava, uint16_t top, uint8_t roofThickness);
-    // Basalt deltas use basalt/blackstone floors, and only basalt ceilings.
-    // Preserve the previous floor-material choice when it is blackstone.
-    void ApplyNetherBasaltSurface(std::span<const uint16_t, 128> substrate,
+    // Capped biomes select floor and ceiling materials independently and
+    // apply variable-depth caps against the unmodified density column.
+    void ApplyNetherCappedSurface(std::span<const uint16_t, 128> substrate,
                                   std::span<uint16_t, 128> out, uint16_t foundation,
-                                  uint16_t basalt, uint16_t blackstone);
-
+                                  uint16_t floor, uint16_t ceiling, int floorDepth,
+                                  int ceilingDepth, bool beach, uint16_t gravel, int seaLevel);
 
     // Built-in legacy features share a chunk-seeded MT stream. The visitor
     // must consume shape draws even when its output lies outside the target.

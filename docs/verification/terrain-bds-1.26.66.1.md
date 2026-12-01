@@ -4,7 +4,118 @@ The native Bedrock generator is **not** yet seed-for-seed equivalent to BDS.
 This update preserves the native generator, fixes full-resolution biome storage
 and point sampling, and offers an optional finite-area BDS world import.
 
-## Native End density and Nether fungus scatter (current revision)
+## Current-source rebase and forest adjustment
+
+The latest revision uses the supplied current source base and retains earlier terrain changes and the new strict permutation benchmark. See [the rebase verification notes](terrain-current-base-rebase-notes.md) and its primary/permutation reports for current scores and test limitations. Earlier measurements below are historical.
+
+## Ore exposure and Nether small vegetation (historical revision)
+
+The ore feature now samples the fractional air-exposure discard probability
+before checking neighboring cells. Every eligible replacement candidate
+consumes a probability word when the configured chance is strictly between
+zero and one; the endpoints consume none. A fully buried candidate is never
+rejected by this check. This improves the seed-derived vein stream, rather
+than adjusting individual ore blocks to match fixtures. Other decoration
+passes restart the feature stream per eligible biome, consistent with the
+already implemented underground and after-surface dispatch. This produces a
+small improvement in cave decoration, but the exact order is not established.
+
+Nether roots, sprouts and small fungi now use nine independently seeded
+scatter rules from the imported BDS 1.26.66.1 pack, including cross-biome
+fungi and soul-sand-valley crimson roots. Their origin counts, vertical
+extents, nested triangular offsets and z/y/x evaluation order replace the
+legacy combined patch generator. Each nested single-block selection consumes
+one word regardless of placement success. Small-plant replay follows the
+giant fungus pass; the old compatibility draw schedule remains for vines.
+Exact substrate checks, stage ordering and giant fungi/vine generation are
+still incomplete. No fixture positions are used by generation code.
+
+| Measurement | Previous | Current |
+| --- | ---: | ---: |
+| Overworld primary IDs | 2,624,694/2,654,208 (98.8880%) | 2,626,247/2,654,208 (98.9465%) |
+| Nether primary IDs | 418,209/458,752 (91.1623%) | 418,341/458,752 (91.1911%) |
+| End primary IDs | 917,503/917,504 (99.9999%) | unchanged |
+| Combined primary IDs | 3,960,406/4,030,464 (98.2618%) | 3,962,091/4,030,464 (98.3036%) |
+| Overworld ore marker union | 7,921/10,623 (74.5646%) | 8,694/9,859 (88.1834%) |
+| Nether vegetation marker union | 215/2,280 (9.4298%) | 367/2,312 (15.8737%) |
+| Cave decoration marker union | 218/3,069 (7.1033%) | 222/3,063 (7.2478%) |
+
+Coal matches increased from 1,034 to 1,588 positions; deepslate gold from
+368 to 522; crimson roots from 4 to 113; crimson fungus from 0 to 19;
+warped fungus from 0 to 5; sprouts from 1 to 17; warped roots from 0 to 3.
+The existing 27 Overworld and 14 Nether fixtures were regenerated; the
+unchanged 14 End outputs were carried forward. 31 chunks improved, 22 were
+unchanged and two bastion-site chunks lost two and three primary-ID matches
+respectively due to plant placement. This is a net recovery of 1,685 primary
+block matches. Bastion and village construction marker unions are unchanged
+(2,642/22,689 and 310/5,338); Overworld land and aquatic vegetation and
+Nether surface materials are also unchanged. Alternative jigsaw aliases,
+village start-height anchoring, large-dripstone cones and grass-expression
+support were evaluated but not retained because they did not establish
+improved parity. This is not complete native world generation.
+
+The benchmark JSON now includes per-block marker counts for every component.
+`bedrock_native_feature_test` checks the exposure RNG schedule and the new
+`bedrock_nether_vegetation_test` checks independently captured BDS plant
+positions and deterministic replay. Nine focused C++ suites and the Clang
+protocol coordinate-assignment check passed using the standalone local
+harness. Production dependencies could not be fetched and fresh BDS capture
+remained blocked at service startup; full Windows/server builds and state
+parity are unverified. Reports: `terrain-ore-nether-plants-baseline.json`,
+`terrain-ore-nether-plants-current.json`, and
+`terrain-ore-nether-plants-focused-tests.txt`.
+
+## Native End decoration stream and regression coverage (preceding revision)
+
+BDS 1.26.66.1 outer island and chorus decoration consumes an initial word
+from the chunk-seeded MT19937 stream before selecting its scatter. Advancing
+that stream once corrects all observed chorus and small-island discrepancies.
+This is a seed-derived procedural change, not a reference lookup. The prior
+consuming stage and behavior for unobserved End city sites are not established.
+The existing DragonFight::OnChunkReady path places fire when the pillar
+crystal is spawned; terrain-only capture does not include that entity-side
+operation. It is intentionally not duplicated in terrain generation.
+
+The original source was rebuilt with a local standalone terrain harness and
+its output reproduced every one of the 55 existing reference measurements.
+All 14 End chunks were regenerated; the 41 other outputs are identical
+because their generation code is unchanged. No new BDS reference capture
+succeeded (both transport configurations stalled awaiting Minecraft services).
+
+| Measurement | Baseline | Updated |
+| --- | ---: | ---: |
+| End primary identifiers | 917,189/917,504 (99.9657%) | 917,503/917,504 (99.9999%) |
+| End stone marker union | 98,196/98,239 | 98,239/98,239 |
+| End chorus marker union | 0/271 | 107/107 |
+| Combined primary identifiers | 3,960,092/4,030,464 (98.2540%) | 3,960,406/4,030,464 (98.2618%) |
+
+Five chunks improved, 50 remained unchanged and none regressed. A new
+`bedrock_end_decoration_test` compares every primary block identifier in all
+13 non-pillar End fixtures (851,968 positions) and is registered in CTest.
+The remaining pillar-site difference is the crystal fire described above.
+End city layouts, complete block states and arbitrary seeds remain unverified.
+
+The benchmark now reports Overworld ore IDs, land vegetation and aquatic
+vegetation separately, using position unions rather than diluting their
+errors with air and stone. These sets are primary-ID proxies, not feature
+instances or stage-isolated measurements. The baseline and updated scores
+are unchanged for these components: ore IDs 7,921/10,623 (74.56%), land
+vegetation 1,129/3,799 (29.72%), aquatic vegetation 2,348/3,659 (64.17%).
+Cave decoration 218/3,069, Nether vegetation 215/2,280, village assembly
+310/5,338 and bastion assembly 2,642/22,689 remain unresolved. Alternative
+jigsaw shuffle and alias candidates regressed structure marker scores and
+were not retained. No exact-world claim is made.
+
+The Windows test compilation error is fixed by explicitly constructing the
+transaction BlockCoordinates from the three Vec3I components. The assignment
+was compiled and executed with Clang against freshly regenerated protocol
+headers. Full Windows/server builds are unverified: the environment could
+not fetch pinned dependencies. Focused tests use a local standalone build
+with a miniz-compatible system-library shim, not changes to production
+third-party dependencies. See `terrain-end-decoration-baseline.json`,
+`terrain-end-decoration-current.json`, and `terrain-end-decoration-focused-tests.txt`.
+
+## Native End density and Nether fungus scatter (preceding revision)
 
 The End now initializes the legacy MT19937 octave stacks in native coordinate
 order. The horizontal scale is 1368.824, vertical scale 684.412, and blend

@@ -42,6 +42,7 @@ namespace perlite::bedrock {
         float Sum2d(float x, float z) const;
         float Sum3d(float x, float y, float z) const;
         std::array<float, 256> Region(int chunkX, int chunkZ) const;
+        std::array<float, 256> Region(int chunkX, int chunkZ, float scale) const;
 
     private:
         std::vector<SurfaceSimplex> levels;
