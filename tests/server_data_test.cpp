@@ -472,7 +472,7 @@ int main(int argc, char** argv) {
         std::filesystem::create_directories(folder / "entities");
         std::filesystem::create_directories(folder / "shapes");
         // An arbitrary old source version in the current layout must stay in use for local worlds.
-        std::ofstream(folder / ".source") << "bds-pack 5 1.26.60.1\n";
+        std::ofstream(folder / ".source", std::ios::binary) << "bds-pack 5 1.26.60.1\n";
         CHECK(perlite::vanillapack::Ensure(cache.string(), true, perlite::vanillapack::Refresh::UseCached) == folder.string());
         std::string marker;
         CHECK(perlite::file::Read((folder / ".source").string(), marker) && marker == "bds-pack 5 1.26.60.1\n");
