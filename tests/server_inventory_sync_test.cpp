@@ -113,6 +113,42 @@ int main() {
     alice.Settle(4);
     std::printf("after eating: dirt %d bread %d\n", a->Inventory().main[0].count, a->Inventory().main[1].count);
     CHECK(a->Inventory().main[0].count == 4);
+    const auto* potion = BlockCatalog::Instance().ItemByName("minecraft:potion");
+    const auto* bottle = BlockCatalog::Instance().ItemByName("minecraft:glass_bottle");
+    CHECK(potion && bottle);
+    if (potion && bottle) {
+        a->SetFood(20, 5);
+        a->Inventory().selected = 3;
+        auto& offhand = a->Inventory().offhand;
+        offhand = a->Inventory().MakeStack(potion->networkId, 1);
+        offhand.meta = 14;
+        air.hotbarSlot = 0;
+        air.hand = proto::TransactionUseItemHand::OffHand;
+        air.heldItem = ToWire(offhand);
+        eat.transaction.transactionData = air;
+        alice.Send(eat);
+        alice.Settle(10);
+        CHECK(a->Inventory().selected == 3 && offhand.networkId == potion->networkId);
+        CHECK(a->EffectLevel(1) == 0);
+        alice.Send(eat);
+        alice.Settle(30);
+        CHECK(a->Inventory().selected == 3 && offhand.networkId == bottle->networkId && offhand.count == 1);
+        CHECK(a->EffectLevel(1) == 1 && a->Food() == 20);
+
+        a->SetGameMode(1);
+        auto& held = a->Inventory().main[3];
+        held = a->Inventory().MakeStack(potion->networkId, 1);
+        held.meta = 5;
+        air.hotbarSlot = 3;
+        air.hand = proto::TransactionUseItemHand::MainHand;
+        air.heldItem = ToWire(held);
+        eat.transaction.transactionData = air;
+        alice.Send(eat);
+        alice.Settle(40);
+        CHECK(held.networkId == potion->networkId && held.meta == 5 && held.count == 1);
+        CHECK(a->EffectLevel(16) == 1);
+        a->SetGameMode(0);
+    }
     // A plant goes when the block under it does; a door opens by hand using the lower-half state.
     {
         const int gx = static_cast<int>(a->X()) + 4, gz = static_cast<int>(a->Z());
@@ -148,6 +184,38 @@ int main() {
         alice.Settle(2);
         CHECK(!openBit(surface + 1) && !openBit(surface + 2));
     }
+    // Ladder placement retains the clicked wall face and consumes one item.
+    if (const auto* ladder = BlockCatalog::Instance().ItemByName("minecraft:ladder")) {
+        const int wx = static_cast<int>(std::floor(a->X())) + 5;
+        const int wy = surface + 1;
+        const int wz = static_cast<int>(std::floor(a->Z()));
+        CHECK(server.SetBlock(wx, wy, wz, "minecraft:stone") == perlin::abi::Status::Ok);
+        a->Inventory().selected = 3;
+        auto& stack = a->Inventory().main[3];
+        stack = a->Inventory().MakeStack(ladder->networkId, 5);
+        constexpr int offsets[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
+        for (int face = 2; face <= 5; ++face) {
+            const auto& offset = offsets[face - 2];
+            const int x = wx + offset[0], z = wz + offset[1];
+            CHECK(server.SetBlock(x, wy, z, "minecraft:air") == perlin::abi::Status::Ok);
+            CHECK(server.PlayerPlace(*a, wx, wy, wz, face, 0.5, 0.5, 0.5));
+            const auto placed = server.BlockAt(0, x, wy, z);
+            CHECK(BlockRegistry::Instance().Name(placed) == "minecraft:ladder");
+            bool matchedFace = false;
+            for (const auto& [key, state] : BlockRegistry::Instance().States(placed))
+                if (key == "facing_direction")
+                    if (const auto* value = std::get_if<int32_t>(&state))
+                        matchedFace = *value == face;
+            CHECK(matchedFace);
+        }
+        CHECK(stack.count == 1);
+        CHECK(!server.PlayerPlace(*a, wx, wy, wz, 1, 0.5, 1.0, 0.5));
+        CHECK(stack.count == 1);
+        CHECK(server.SetBlock(wx, wy, wz, "minecraft:air") == perlin::abi::Status::Ok);
+        alice.Settle(3);
+        for (const auto& [dx, dz] : offsets)
+            CHECK(BlockRegistry::Instance().Name(server.BlockAt(0, wx + dx, wy, wz + dz)) == "minecraft:air");
+    } else CHECK(false);
     // MineBlock is the client's durability prediction, not a second mining operation.
     if (const auto* pick = BlockCatalog::Instance().ItemByName("minecraft:iron_pickaxe")) {
         a->Inventory().main[4] = a->Inventory().MakeStack(pick->networkId, 1);

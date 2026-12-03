@@ -3,9 +3,12 @@
 #include "common/FileIo.hpp"
 #include "common/Json.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <span>
+#include <string_view>
+#include <unordered_map>
 
 namespace perlite::bedrock_embedded {
     extern const unsigned char items_json[];
@@ -131,6 +134,24 @@ namespace perlite {
             !ReadBlobs(dir / "item_components.bin", itemComponents, error) ||
             !ReadBlobs(dir / "block_properties.bin", blockProperties, error))
             return false;
+        if (std::ranges::any_of(items, [](const VanillaItem& item) { return item.maxStack == 0; })) {
+            using namespace bedrock_embedded;
+            const std::string builtinText(reinterpret_cast<const char*>(items_json), items_json_size);
+            BedrockData builtin;
+            if (!builtin.ParseItems(builtinText, "the built-in items.json", error))
+                return false;
+
+            std::unordered_map<std::string_view, int> stackSizes;
+            stackSizes.reserve(builtin.Items().size());
+            for (const VanillaItem& item : builtin.Items())
+                stackSizes.emplace(item.name, item.maxStack);
+            for (VanillaItem& item : items) {
+                if (item.maxStack != 0)
+                    continue;
+                if (const auto cap = stackSizes.find(item.name); cap != stackSizes.end())
+                    item.maxStack = cap->second;
+            }
+        }
         loaded = true;
         return true;
     }

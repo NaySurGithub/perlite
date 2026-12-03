@@ -344,7 +344,9 @@ namespace perlite {
         double TicksPerSecond() const;
         void BuildItemPackets();
         void ApplyBlock(int x, int y, int z, uint16_t block) { ApplyBlock(kOverworld, x, y, z, block); }
-        void ApplyBlock(int dimension, int x, int y, int z, uint16_t block);
+        void ApplyBlock(int dimension, int x, int y, int z, uint16_t block, bool placed = false);
+        uint16_t RailPlacementState(int dimension, int x, int y, int z, uint16_t block);
+        void RefreshRails(int dimension, int x, int y, int z, uint16_t old, uint16_t block, bool placed);
         void Pump();
         void TickItems();
         void ReapClosed();

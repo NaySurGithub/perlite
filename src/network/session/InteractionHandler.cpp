@@ -263,11 +263,13 @@ namespace perlite {
             CorrectItemUse(use);
             return;
         }
-        SelectHotbar(use.hotbarSlot);
+        const bool offhand = use.hand == proto::TransactionUseItemHand::OffHand &&
+                             use.actionType != proto::TransactionUseItemActionType::BreakBlock;
+        if (!offhand)
+            SelectHotbar(use.hotbarSlot);
         const auto& at = use.blockPosition;
         lastActive = std::chrono::steady_clock::now();
-        HandScope hand(*this, use.hand == proto::TransactionUseItemHand::OffHand &&
-                                  use.actionType != proto::TransactionUseItemActionType::BreakBlock);
+        HandScope hand(*this, offhand);
         if (!inventory.MatchesHeld(use.heldItem)) {
             CorrectItemUse(use);
             return;

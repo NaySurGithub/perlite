@@ -1,6 +1,7 @@
 #include "server/Server.hpp"
 
 #include "network/session/Session.hpp"
+#include "server/Rails.hpp"
 #include "world/level/block/Waterlog.hpp"
 #include "world/level/chunk/ChunkManager.hpp"
 
@@ -116,7 +117,11 @@ namespace perlite {
             return b.NameIs(below, "minecraft:farmland");
         if (bare.ends_with("carpet") && bare != "moss_carpet" && bare != "pale_moss_carpet")
             return !b.IsAir(below);
-        if (bare.ends_with("rail") || bare.ends_with("pressure_plate") || bare == "redstone_wire" ||
+        if (bare.ends_with("rail")) {
+            const auto slope = rail::SlopeSupport(block);
+            return TopCentre(b, below) && (!slope || TopCentre(b, view.Get(pos + *slope)));
+        }
+        if (bare.ends_with("pressure_plate") || bare == "redstone_wire" ||
             bare.ends_with("repeater") || bare.ends_with("comparator") || bare == "flower_pot" || bare.ends_with("candle") ||
             bare.ends_with("standing_sign") || bare == "standing_banner" || bare == "frame" || bare == "sapling" ||
             bare.ends_with("_sapling") || bare == "nether_wart" || bare == "sweet_berry_bush")

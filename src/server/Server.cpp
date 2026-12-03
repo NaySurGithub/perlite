@@ -1290,7 +1290,7 @@ namespace perlite {
         return true;
     }
 
-    void Server::ApplyBlock(int dimension, int x, int y, int z, uint16_t block) {
+    void Server::ApplyBlock(int dimension, int x, int y, int z, uint16_t block, bool placed) {
         const bool listens = plugins->AnyoneListens(abi::Event::BlockChanged);
         ChunkManager& world = World(dimension);
         const uint16_t old = world.GetBlock(x, y, z);
@@ -1344,6 +1344,7 @@ namespace perlite {
         FluidNeighbourChanged(dimension, x, y, z);
         QueueSupportChecks(dimension, x, y, z);
         RefreshConnectionsAround(dimension, x, y, z);
+        RefreshRails(dimension, x, y, z, old, block, placed);
         redstone.NotifyChanged({dimension, x, y, z}, old, block, RedstoneWorld());
         if (listens)
             plugins->Dispatch<abi::Event::BlockChanged>(
