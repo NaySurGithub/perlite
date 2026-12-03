@@ -61,6 +61,8 @@ namespace perlite {
         if (changed)
             lastActive = std::chrono::steady_clock::now();
         moved = moved || changed;
+        streamMotionX = x - posX;
+        streamMotionZ = z - posZ;
         posX = x;
         posY = y;
         posZ = z;
@@ -129,6 +131,7 @@ namespace perlite {
         crossbowAwaitRelease = false;
         lastMoveX = x;
         lastMoveZ = z;
+        streamMotionX = streamMotionZ = 0;
         posX = x;
         posY = y;
         posZ = z;

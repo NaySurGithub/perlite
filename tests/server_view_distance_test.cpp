@@ -37,9 +37,12 @@ int main() {
 
     const Pos center{-142, 215};
     const auto order = [&](int radius, bool rounded, int oldRadius = 0) {
-        return BuildChunkStreamOrder(center, radius, rounded, [&](Pos p) {
-            return InStreamingViewDistance(p.x - center.x, p.z - center.z, oldRadius, rounded);
-        });
+        const auto offsets = BuildChunkStreamOffsets<Pos>(radius, rounded);
+        std::vector<Pos> positions;
+        for (const Pos offset : offsets)
+            if (!InStreamingViewDistance(offset.x, offset.z, oldRadius, rounded))
+                positions.push_back({center.x + offset.x, center.z + offset.z});
+        return positions;
     };
     CHECK(order(8, false).size() == 197);
     CHECK(order(8, true).size() == 257);
@@ -67,6 +70,21 @@ int main() {
     CHECK(order(8, true, 8).empty());
     CHECK(order(4, true, 24).empty());
     CHECK(order(24, true, 4).size() + order(4, true).size() == order(24, true).size());
+
+    CHECK(!FlightStreamLead(center, 128, 0.0, 0.0));
+    CHECK(!FlightStreamLead(center, 128, 0.4, 0.4));
+    CHECK(!FlightStreamLead(center, 2, 20.0, 0.0));
+    const auto east = FlightStreamLead(center, 128, 10.0, 0.0);
+    CHECK(east && east->x == center.x + 5 && east->z == center.z);
+    const auto north = FlightStreamLead(center, 3, 0.0, -20.0);
+    CHECK(north && north->x == center.x && north->z == center.z - 2);
+    const auto west = FlightStreamLead(center, 128, -10.0, 0.0);
+    CHECK(west && west->x == center.x - 5);
+    const Pos ahead{center.x + 5, center.z}, behind{center.x - 5, center.z};
+    CHECK(ChunkGenerationPriority(center, center, east) == 0);
+    CHECK(ChunkGenerationPriority(ahead, center, east) < ChunkGenerationPriority(behind, center, east));
+    CHECK(ChunkGenerationPriority(ahead, center, west) > ChunkGenerationPriority(behind, center, west));
+    CHECK(ChunkGenerationPriority(ahead, center, std::optional<Pos>{}) == 25);
 
     namespace fs = std::filesystem;
     const auto dir = fs::temp_directory_path() / ("perlite_view_distance_" +

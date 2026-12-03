@@ -79,6 +79,7 @@ namespace perlite {
         double Y() const { return posY; }
         double Z() const { return posZ; }
         int ChunkRadius() const { return radius; }
+        std::optional<ChunkPos> ChunkFlightLead() const;
         const Connection& Conn() const { return *connection; }
         const proto2225::Skin& GetSkin() const;
         const std::array<uint8_t, 16>& UuidBytes() const { return uuid; }
@@ -440,7 +441,8 @@ namespace perlite {
         bool centerSent = false;
         int streamRadius = 0;
         size_t streamCursor = 0;
-        std::vector<ChunkPos> streamOrder;
+        std::vector<ChunkPos> streamOffsets;
+        double streamMotionX = 0, streamMotionZ = 0;
         bool spawnSent = false;
         bool moved = false;
         std::unordered_set<ChunkPos, ChunkPosHash> sent;
