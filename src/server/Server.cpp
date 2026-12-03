@@ -1,5 +1,6 @@
 #include "world/container/ContainerKind.hpp"
 #include "server/Server.hpp"
+#include "server/JoinTerrain.hpp"
 #include "network/session/GameplayRules.hpp"
 #include "world/actor/projectile/WeatherRules.hpp"
 #include "world/level/end/DragonFight.hpp"
@@ -321,8 +322,11 @@ namespace perlite {
     void Server::PrepareSpawnArea() {
         constexpr int kRadius = 4; // 9 x 9 chunks, the area kept loaded around spawn
         constexpr auto kLimit = std::chrono::seconds(60);
-        if (config.loopbackOnly)
+        if (config.loopbackOnly) {
+            if (spawnSettlePending)
+                PreloadJoinTerrain(World(kOverworld), spawnX, spawnZ);
             return;
+        }
         LogInfo("Preparing start region for dimension minecraft:overworld");
         ChunkManager& world = World(kOverworld);
         const ChunkPos centre{spawnX >> 4, spawnZ >> 4};
