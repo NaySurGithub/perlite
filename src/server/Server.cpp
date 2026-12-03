@@ -161,8 +161,10 @@ namespace perlite {
             // Mob sizes, scale, health and speed, the block shapes, recipes, structures and loot
             // come from Mojang's vanilla behavior pack, kept from the Bedrock Dedicated Server
             // download on first start (it is not shipped with Perlite).
+            const auto refresh = config.loopbackOnly ? vanillapack::Refresh::UseCached
+                                                      : vanillapack::Refresh::CheckLatest;
             const std::string pack = vanillapack::Ensure(config.vanillaPackDir.empty() ? config.dataDir : config.vanillaPackDir,
-                                                         config.downloadVanillaPack || config.downloadStructures);
+                                                         config.downloadVanillaPack || config.downloadStructures, refresh);
             config.resolvedVanillaPack = pack;
             config.vanillaPackResolved = true;
             {

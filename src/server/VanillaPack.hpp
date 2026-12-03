@@ -15,10 +15,11 @@ namespace perlite::vanillapack {
     // <data folder>/vanilla_behavior_pack (entities, shapes, recipes, structures, loot_tables,
     // spawn rules, biomes, features and the rest); the server download itself is deleted.
 
-    // The folder to read the pack from: $PERLITE_VANILLA_PACK when set, otherwise the kept copy,
-    // downloading it first when it is missing or older than the latest server (and download is
-    // true). Empty when there is no pack.
-    std::string Ensure(const std::string& dataDir, bool download);
+    enum class Refresh { CheckLatest, UseCached };
+
+    // Load the override or cache, fetching a replacement when needed.
+    // UseCached keeps a complete copy in the current layout without an online version check.
+    std::string Ensure(const std::string& dataDir, bool download, Refresh refresh = Refresh::CheckLatest);
 
     // Whether a pack folder has structure templates and loot tables.
     bool HasStructures(const std::string& dir);
