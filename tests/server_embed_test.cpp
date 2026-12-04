@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <thread>
 
 using namespace perlite;
@@ -51,6 +52,11 @@ int main() {
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / "perlite_embed_test";
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
+    {
+        std::ofstream properties(dir / "server.properties");
+        properties << "online-mode=true\n";
+        CHECK(properties.good());
+    }
 
     EmbeddedServer embedded;
     CHECK(!embedded.Running());
@@ -82,7 +88,11 @@ int main() {
     login.tokens.identity = me.Identity(me.Chain(false), 2);
     login.tokens.client = me.ClientToken();
     CHECK(SendPacket(*transport, codec, login));
-    CHECK(WaitFor(*transport, codec, proto::PlayStatusPacket::kId, seen));
+    std::vector<uint8_t> loginStatus;
+    CHECK(WaitFor(*transport, codec, proto::PlayStatusPacket::kId, seen, &loginStatus));
+    proto::PlayStatusPacket status;
+    net::ReadStream statusStream(loginStatus.data(), loginStatus.size());
+    CHECK(Read(statusStream, status) && statusStream.ok && status.status == proto::PlayStatusPacketStatus::LoginSuccess);
     CHECK(WaitFor(*transport, codec, proto::ResourcePacksInfoPacket::kId, seen));
 
     proto::ResourcePackClientResponsePacket have;

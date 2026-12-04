@@ -277,6 +277,25 @@ int main() {
     CHECK(server.InGamePlayers().empty());
 
     server.Stop();
+    {
+        ServerConfig strict = config;
+        strict.dataDir = (dir / "strict").string();
+        fs::create_directories(strict.dataDir);
+        strict.loopbackOnly = false;
+        strict.xboxAuth = true;
+        Server strictServer(strict);
+        std::string strictError;
+        if (!strictServer.Start(strictError)) {
+            std::fprintf(stderr, "strict start: %s\n", strictError.c_str());
+            return 1;
+        }
+        Client guest(strictServer, "Guest");
+        guest.Login();
+        const auto denied = guest.Take<proto::DisconnectPacket>();
+        CHECK(denied.size() == 1 && denied[0].reason == proto::DisconnectFailReason::NotAuthenticated);
+        CHECK(guest.Take<proto::PlayStatusPacket>().empty());
+        strictServer.Stop();
+    }
     fs::remove_all(dir, ec);
     if (g_failed) {
         std::fprintf(stderr, "%d check(s) failed\n", g_failed);

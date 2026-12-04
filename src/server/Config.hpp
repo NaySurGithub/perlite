@@ -65,6 +65,8 @@ namespace perlite {
 
         bool loopbackOnly = false;
 
+        bool RequiresXboxAuth(bool localConnection) const { return xboxAuth && !(loopbackOnly && localConnection); }
+
         bool randomSeed = false;
         std::string levelSeedText;
         int difficulty = 1;

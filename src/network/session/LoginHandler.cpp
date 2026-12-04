@@ -48,7 +48,7 @@ namespace perlite {
             Kick("Invalid login");
             return;
         }
-        if (server.Config().xboxAuth) {
+        if (server.Config().RequiresXboxAuth(connection->Local())) {
             std::string why;
             if (!login2.xboxVerified) {
                 why = "not signed in to Xbox Live";
