@@ -7,6 +7,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -65,6 +66,7 @@ namespace perlite {
         struct Viewer {
             ChunkPos center;
             int radius = 0;
+            std::optional<ChunkPos> flightLead;
         };
         size_t UnloadFar(const std::vector<Viewer>& viewers, int margin);
         // The players' positions and view radii. Workers then generate the queued chunk nearest a

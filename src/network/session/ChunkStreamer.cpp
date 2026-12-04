@@ -31,6 +31,7 @@ namespace perlite {
         SetSprinting(false);
         lastMoveX = x;
         lastMoveZ = z;
+        streamMotionX = streamMotionZ = 0;
         CloseWindowFromServer();
         server.CloseContainer(*this);
         proto::ChangeDimensionPacket change;
@@ -76,9 +77,17 @@ namespace perlite {
             else
                 ++it;
         }
-        streamOrder = BuildChunkStreamOrder(center, radius, rounded, [this](ChunkPos p) { return sent.contains(p); });
+        if (streamRadius != radius || streamOffsets.empty())
+            streamOffsets = BuildChunkStreamOffsets<ChunkPos>(radius, rounded);
         streamCursor = 0;
         streamRadius = radius;
+    }
+
+    std::optional<ChunkPos> Session::ChunkFlightLead() const {
+        if (!InGame() || awaitingDimensionAck || !Spectator() || FlySpeedLevel() == 1 ||
+            !server.Config().loopbackOnly || !connection->Local())
+            return std::nullopt;
+        return FlightStreamLead(center, radius, streamMotionX, streamMotionZ);
     }
 
     bool Session::WantsChunk(ChunkPos pos) const {
@@ -168,22 +177,52 @@ namespace perlite {
         int budget = connection->Local() ? kChunksPerTick * 8
                      : state == State::Loading ? kChunksPerTick * 3
                                                : kChunksPerTick * 2;
-        // Chunks go out nearest first: once a nearer chunk is still generating, farther ready chunks
-        // wait (beyond one ring of slack) so the world fills in from the player outwards instead of
-        // showing detached islands. Farther chunks are still requested so the workers stay busy.
         int asked = 0, sentNow = 0, examined = 0;
-        double sendLimit = 1e9;
-        while (streamCursor < streamOrder.size() && sent.contains(streamOrder[streamCursor]))
-            ++streamCursor;
         auto& world = server.World(dimension);
-        for (size_t i = streamCursor; i < streamOrder.size(); ++i) {
-            const ChunkPos& pos = streamOrder[i];
+        const auto at = [this](const ChunkPos& offset) {
+            return ChunkPos{center.x + offset.x, center.z + offset.z};
+        };
+        const auto outOfBudget = [&] {
+            return budget <= 0 || (sentNow > 0 && std::chrono::steady_clock::now() > server.ChunkSendDeadline());
+        };
+        const auto send = [&](ChunkPos pos, ChunkEntry& entry) {
+            SendChunk(entry, pos);
+            if (state == State::Closed)
+                return false;
+            sent.insert(pos);
+            budget--;
+            sentNow++;
+            return true;
+        };
+        if (const auto lead = ChunkFlightLead()) {
+            const int leadX = lead->x - center.x, leadZ = lead->z - center.z;
+            const int steps = std::max(std::abs(leadX), std::abs(leadZ));
+            for (int step = 0; step <= steps; ++step) {
+                const ChunkPos anchor{
+                    center.x + static_cast<int>(std::lround(static_cast<double>(step * leadX) / steps)),
+                    center.z + static_cast<int>(std::lround(static_cast<double>(step * leadZ) / steps))};
+                for (int dx : {0, -1, 1})
+                    for (int dz : {0, -1, 1}) {
+                        const ChunkPos pos{anchor.x + dx, anchor.z + dz};
+                        if (!WantsChunk(pos))
+                            continue;
+                        const auto entry = world.Get(pos);
+                        if (entry && !outOfBudget() && !send(pos, *entry))
+                            return;
+                    }
+            }
+        }
+        double sendLimit = 1e9;
+        while (streamCursor < streamOffsets.size() && sent.contains(at(streamOffsets[streamCursor])))
+            ++streamCursor;
+        for (size_t i = streamCursor; i < streamOffsets.size(); ++i) {
+            const ChunkPos offset = streamOffsets[i];
+            const ChunkPos pos = at(offset);
             if (sent.contains(pos))
                 continue;
-            if (++examined > 256 || budget <= 0 ||
-                (sentNow > 0 && std::chrono::steady_clock::now() > server.ChunkSendDeadline()))
+            if (++examined > 256 || outOfBudget())
                 break;
-            const int dx = pos.x - center.x, dz = pos.z - center.z;
+            const int dx = offset.x, dz = offset.z;
             const double ring = std::sqrt(static_cast<double>(dx * dx + dz * dz));
             auto entry = world.Get(pos);
             if (!entry) {
@@ -194,12 +233,8 @@ namespace perlite {
             }
             if (ring > sendLimit)
                 continue;
-            SendChunk(*entry, pos);
-            if (state == State::Closed)
+            if (!send(pos, *entry))
                 return;
-            sent.insert(pos);
-            budget--;
-            sentNow++;
         }
         if (!spawnSent && state == State::Loading) {
             size_t near = 0;

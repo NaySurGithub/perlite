@@ -1,4 +1,5 @@
 #include "common/Log.hpp"
+#include "server/ViewDistance.hpp"
 #include <cstdlib>
 #include "world/level/chunk/ChunkManager.hpp"
 #include "world/level/block/Waterlog.hpp"
@@ -215,11 +216,14 @@ namespace perlite {
         const auto distance = [&](const ChunkPos& p) {
             int best = INT_MAX;
             for (const Viewer& v : viewers) {
-                const int dx = p.x - v.center.x, dz = p.z - v.center.z;
-                const int d2 = dx * dx + dz * dz;
+                const int64_t dx = static_cast<int64_t>(p.x) - v.center.x;
+                const int64_t dz = static_cast<int64_t>(p.z) - v.center.z;
                 const int reach = v.radius + kMargin;
-                if (d2 <= reach * reach)
-                    best = std::min(best, d2);
+                const int64_t d2 = ChunkDistanceSquared(dx, dz);
+                if (d2 <= reach * reach) {
+                    const auto priority = v.flightLead ? ChunkGenerationPriority(p, v.center, v.flightLead) : d2;
+                    best = std::min(best, static_cast<int>(priority));
+                }
             }
             return best;
         };

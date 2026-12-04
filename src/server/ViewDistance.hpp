@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstddef>
+#include <cmath>
 #include <optional>
 #include <vector>
 
@@ -45,28 +46,41 @@ namespace perlite {
         return ChunkDistanceSquared(dx, dz) <= static_cast<int64_t>(radius) * radius;
     }
 
-    template<class Pos, class AlreadySent>
-    std::vector<Pos> BuildChunkStreamOrder(Pos center, int radius, bool rounded, AlreadySent alreadySent) {
+    template<class Pos>
+    std::vector<Pos> BuildChunkStreamOffsets(int radius, bool rounded) {
         std::vector<Pos> order;
         if (radius <= 0)
             return order;
         const int diameter = radius * 2 + 1;
         order.reserve(static_cast<std::size_t>(diameter) * diameter);
         for (int dx = -radius; dx <= radius; ++dx)
-            for (int dz = -radius; dz <= radius; ++dz) {
-                if (!InStreamingViewDistance(dx, dz, radius, rounded))
-                    continue;
-                const Pos pos{center.x + dx, center.z + dz};
-                if (!alreadySent(pos))
-                    order.push_back(pos);
-            }
-        const auto distance = [center](const Pos& p) {
-            return ChunkDistanceSquared(static_cast<int64_t>(p.x) - center.x,
-                                        static_cast<int64_t>(p.z) - center.z);
-        };
-        std::ranges::sort(order, [&](const Pos& a, const Pos& b) {
-            return distance(a) < distance(b);
-        });
+            for (int dz = -radius; dz <= radius; ++dz)
+                if (InStreamingViewDistance(dx, dz, radius, rounded))
+                    order.push_back({dx, dz});
+        std::ranges::sort(order, {}, [](const Pos& p) { return ChunkDistanceSquared(p.x, p.z); });
         return order;
+    }
+
+    template<class Pos>
+    std::optional<Pos> FlightStreamLead(Pos center, int radius, double motionX, double motionZ) {
+        const double speed = std::hypot(motionX, motionZ);
+        if (!std::isfinite(speed) || speed < 1.0 || radius < 3)
+            return std::nullopt;
+        constexpr double lookAheadTicks = 14.0;
+        constexpr double blocksPerChunk = 16.0;
+        const double lead = std::clamp(speed * lookAheadTicks / blocksPerChunk, 2.0,
+                                       static_cast<double>(std::min(radius - 1, 5)));
+        return Pos{center.x + static_cast<int>(std::lround(lead * motionX / speed)),
+                   center.z + static_cast<int>(std::lround(lead * motionZ / speed))};
+    }
+
+    template<class Pos>
+    constexpr int64_t ChunkGenerationPriority(Pos pos, Pos center, std::optional<Pos> flightLead) {
+        const auto distance = [pos](Pos point) {
+            return ChunkDistanceSquared(static_cast<int64_t>(pos.x) - point.x,
+                                        static_cast<int64_t>(pos.z) - point.z);
+        };
+        const int64_t current = distance(center);
+        return flightLead ? std::min(current, 4 + distance(*flightLead)) : current;
     }
 }

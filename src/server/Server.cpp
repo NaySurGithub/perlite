@@ -974,7 +974,7 @@ namespace perlite {
                 if (s->DimensionId() == dim && s->ChunkRadius() > 0)
                     viewers.push_back({{static_cast<int>(std::floor(s->X())) >> 4,
                                         static_cast<int>(std::floor(s->Z())) >> 4},
-                                       s->ChunkRadius()});
+                                       s->ChunkRadius(), s->ChunkFlightLead()});
             world->SetViewers(std::move(viewers));
         }
     }
