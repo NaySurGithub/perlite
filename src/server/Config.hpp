@@ -11,6 +11,11 @@ namespace perlite {
         int count = 1;
     };
 
+    struct EmbeddedPlugin {
+        std::string id, path, manifest;
+        uint32_t permissions = 0;
+    };
+
     struct ServerConfig {
         std::string name = "Perlite Server";
         std::string motd = "A Perlite server";
@@ -24,8 +29,7 @@ namespace perlite {
         // Villages, temples and other structures; kept in the world (level.dat) once it exists
         bool generateStructures = true;
         std::string dataDir = ".";
-        // Where the vanilla behavior pack (kept from the Bedrock Dedicated Server download) lives; empty
-        // = the data folder. A host with many worlds (Perlin's singleplayer) shares one copy.
+        // Legacy fields retained for reference-test compatibility; ignored by server startup.
         std::string vanillaPackDir;
         // Runtime only: use the same behavior-pack snapshot for every subsystem.
         std::string resolvedVanillaPack;
@@ -33,6 +37,8 @@ namespace perlite {
         bool xboxAuth = false;
         std::vector<std::string> authRootKeys;
         std::string pluginDir;
+        bool hostPluginsProvided = false;
+        std::vector<EmbeddedPlugin> hostPlugins;
         std::string blockDataDir;
         uint32_t maxPlayers = 20;
         // 0 follows each client; a positive value is the server maximum.
@@ -90,9 +96,8 @@ namespace perlite {
         bool encryptLocal = false;
         std::string worldStorage = "leveldb";
         uint32_t autosaveSeconds = 300;
-        bool downloadVanillaPack = true;
-        // Fetch the structure templates and loot tables from the latest Bedrock Dedicated Server when
-        // none are found. On in the shipped server.properties; off for servers configured in code.
+        bool downloadVanillaPack = false;
+        // Retained for source compatibility with reference tests; never downloads.
         bool downloadStructures = false;
         std::vector<std::pair<std::string, std::string>> extraProperties;
 

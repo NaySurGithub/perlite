@@ -466,19 +466,6 @@ int main(int argc, char** argv) {
         std::filesystem::remove(zipPath);
     }
 
-    if (!std::getenv("PERLITE_VANILLA_PACK")) {
-        const auto cache = std::filesystem::temp_directory_path() / "perlite_cached_pack_test";
-        const auto folder = cache / "vanilla_behavior_pack";
-        std::filesystem::create_directories(folder / "entities");
-        std::filesystem::create_directories(folder / "shapes");
-        // An arbitrary old source version in the current layout must stay in use for local worlds.
-        std::ofstream(folder / ".source", std::ios::binary) << "bds-pack 5 1.26.60.1\n";
-        CHECK(perlite::vanillapack::Ensure(cache.string(), true, perlite::vanillapack::Refresh::UseCached) == folder.string());
-        std::string marker;
-        CHECK(perlite::file::Read((folder / ".source").string(), marker) && marker == "bds-pack 5 1.26.60.1\n");
-        std::filesystem::remove_all(cache);
-    }
-
     // A real server download, when one is given: the kept pack must have what the server reads.
     if (const char* bds = std::getenv("PERLITE_BDS_ZIP"); bds && *bds) {
         const std::string target = (std::filesystem::temp_directory_path() / "perlite_bds_real").string();

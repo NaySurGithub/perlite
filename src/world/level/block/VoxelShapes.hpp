@@ -20,6 +20,7 @@ namespace perlite {
 
         // Reads every shape under <behaviorPackDir>/shapes. Returns how many were read.
         size_t Load(const std::string& behaviorPackDir);
+        size_t LoadBuiltin();
         size_t Count() const { return packet.nameMap.size(); }
 
         const proto::VoxelShapesPacket& Packet() const { return packet; }

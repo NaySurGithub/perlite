@@ -271,7 +271,26 @@ namespace perlite {
                     smelting.push_back(std::move(s));
             }
         }
-        LoadPackRecipes();
+        // Native stonecutter rules. Build only recipes with known protocol item IDs.
+        const auto cut = [&](std::string from, std::string to, int count = 1) {
+            if (!ItemId(from) || !ItemId(to)) return;
+            CraftRecipe r; r.identifier = "perlite:stonecut_" + from + "_" + to;
+            r.block = "stonecutter"; r.input = {{from, 1}}; r.output = to;
+            r.outputId = ItemId(to); r.outputCount = count;
+            crafting.push_back(std::move(r));
+        };
+        for (const auto* material : {"stone", "cobblestone", "mossy_cobblestone", "granite", "diorite", "andesite", "sandstone", "red_sandstone", "quartz", "purpur", "brick", "stone_brick", "mossy_stone_brick", "nether_brick", "red_nether_brick", "prismarine", "dark_prismarine", "end_stone_brick", "blackstone", "polished_blackstone", "cobbled_deepslate", "polished_deepslate", "deepslate_brick", "deepslate_tile", "mud_brick", "tuff", "polished_tuff", "tuff_brick"}) {
+            std::string base(material);
+            std::string input = base;
+            if (base == "brick" || base.ends_with("_brick") || base == "deepslate_tile") input += "s";
+            if (base == "quartz" || base == "purpur") input += "_block";
+            cut(input, base + "_slab", 2); cut(input, base + "_stairs"); cut(input, base + "_wall");
+        }
+        for (const auto* material : {"granite", "diorite", "andesite", "blackstone", "tuff"}) {
+            std::string base(material), polished = "polished_" + base;
+            cut(base, polished); cut(base, polished + "_slab", 2); cut(base, polished + "_stairs"); cut(base, polished + "_wall");
+        }
+        cut("stone", "stone_bricks"); cut("cobbled_deepslate", "polished_deepslate"); cut("cobbled_deepslate", "deepslate_bricks"); cut("cobbled_deepslate", "deepslate_tiles");
         // The smithing recipes are available even when the vanilla behavior pack has not been imported.
         if (std::ranges::none_of(crafting, [](const CraftRecipe& r) { return r.smithing && !r.trim; })) {
             for (const char* suffix : {"sword", "pickaxe", "axe", "shovel", "hoe", "helmet", "chestplate", "leggings", "boots", "spear", "horse_armor", "nautilus_armor"}) {

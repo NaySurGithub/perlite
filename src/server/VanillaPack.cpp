@@ -1,7 +1,6 @@
 #include "server/VanillaPack.hpp"
 
 #include "common/FileIo.hpp"
-#include "common/Https.hpp"
 #include "common/Json.hpp"
 #include "common/Log.hpp"
 
@@ -24,25 +23,13 @@ namespace perlite::vanillapack {
     namespace fs = std::filesystem;
 
     namespace {
-        constexpr const char* kLinks = "https://net-secondary.web.minecraft-services.net/api/v1.0/download/links";
-        constexpr const char* kMarker = ".source";
-        // Bumped when the layout of the kept pack changes, so an older copy is rebuilt.
-        constexpr const char* kLayout = "bds-pack 5"; // 5: vanilla pack overrides built-in definitions
-
         bool Complete(const fs::path& dir) {
             std::error_code ec;
-            return fs::is_directory(dir / "entities", ec) && fs::is_directory(dir / "shapes", ec);
+            return fs::is_directory(fs::path(dir) / "entities", ec) ||
+                   fs::is_directory(fs::path(dir) / "block_shapes", ec) ||
+                   fs::is_directory(fs::path(dir) / "blocks", ec) ||
+                   fs::is_directory(fs::path(dir) / "loot_tables", ec);
         }
-
-        std::string Marker(const fs::path& dir) {
-            std::string text;
-            if (!file::Read(dir / kMarker, text))
-                return {};
-            while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
-                text.pop_back();
-            return text;
-        }
-
         // "behavior_packs/vanilla_1.21.30/" -> {1, 21, 30}; the base pack sorts first.
         std::vector<int> PackVersion(const std::string& pack) {
             std::vector<int> v;
@@ -74,87 +61,7 @@ namespace perlite::vanillapack {
             return !rel.empty() && !rel.contains("..") && rel.front() != '/' && !rel.contains(':') && !rel.contains('\\');
         }
 
-        // The newest server's version from its download name ("bedrock-server-1.26.66.1.zip").
-        std::string VersionOf(const std::string& url) {
-            const size_t at = url.rfind("bedrock-server-");
-            if (at == std::string::npos)
-                return url;
-            std::string v = url.substr(at + 15);
-            if (v.ends_with(".zip"))
-                v.resize(v.size() - 4);
-            return v;
-        }
 
-        bool LatestServer(std::string& url, std::string& error) {
-            https::Response links;
-            if (!https::Get(kLinks, links, &error) || links.status != 200) {
-                if (error.empty())
-                    error = "minecraft.net answered " + std::to_string(links.status);
-                return false;
-            }
-            json::Value doc;
-            if (json::Parse(links.body, doc))
-                for (const json::Value& l : doc["result"]["links"].items)
-#ifdef _WIN32
-                    if (l["downloadType"].String() == "serverBedrockWindows")
-#else
-                    if (l["downloadType"].String() == "serverBedrockLinux")
-#endif
-                        url = l["downloadUrl"].String();
-            if (url.empty()) {
-                error = "the download list has no dedicated server";
-                return false;
-            }
-            return true;
-        }
-
-        // Streams the server zip to a file, with progress in the log.
-        bool DownloadTo(const std::string& url, const fs::path& file, std::string& error) {
-            std::ofstream out(file, std::ios::binary | std::ios::trunc);
-            if (!out) {
-                error = "could not write " + file.string();
-                return false;
-            }
-            https::Response r;
-            long long got = 0;
-            int lastPercent = -1;
-            auto lastNote = std::chrono::steady_clock::now();
-            const https::Sink sink = [&](const char* data, size_t size) {
-                if (!data)
-                    return true;
-                out.write(data, static_cast<std::streamsize>(size));
-                got += static_cast<long long>(size);
-                if (std::chrono::steady_clock::now() - lastNote > std::chrono::seconds(2)) {
-                    lastNote = std::chrono::steady_clock::now();
-                    if (r.length > 0) {
-                        const int percent = static_cast<int>(got * 100 / r.length);
-                        if (percent != lastPercent)
-                            LogInfo("Downloading the Bedrock Dedicated Server: " + std::to_string(percent) + "% (" +
-                                    std::to_string(got >> 20) + " of " + std::to_string(r.length >> 20) + " MiB)");
-                        lastPercent = percent;
-                    } else {
-                        LogInfo("Downloading the Bedrock Dedicated Server: " + std::to_string(got >> 20) + " MiB");
-                    }
-                }
-                return static_cast<bool>(out);
-            };
-            if (!https::Get(url, r, &sink, &error))
-                return false;
-            if (r.status != 200) {
-                error = "minecraft.net answered " + std::to_string(r.status);
-                return false;
-            }
-            out.close();
-            if (!out) {
-                error = "could not write " + file.string();
-                return false;
-            }
-            if (r.length >= 0 && got != r.length) {
-                error = "the download stopped after " + std::to_string(got) + " of " + std::to_string(r.length) + " bytes";
-                return false;
-            }
-            return true;
-        }
     }
 
     bool ReadArchive(const std::string& bytes, const std::function<void(const std::string&, std::string_view)>& each) {
@@ -324,62 +231,8 @@ namespace perlite::vanillapack {
         return true;
     }
 
-    std::string Ensure(const std::string& dataDir, bool download, Refresh refresh) {
-        std::error_code ec;
-        if (const char* env = std::getenv("PERLITE_VANILLA_PACK"); env && *env) {
-            if (Complete(env))
-                return env;
-            LogWarn(std::string("PERLITE_VANILLA_PACK=") + env + " has no entities and shapes folders; ignoring it");
-        }
-        const fs::path base = fs::path(dataDir.empty() ? "." : dataDir);
-        const fs::path dir = base / "vanilla_behavior_pack";
-        const bool have = Complete(dir);
-        const std::string marker = have ? Marker(dir) : std::string();
-        const bool fromServer = marker.starts_with(std::string(kLayout) + " ");
-        if (fromServer && refresh == Refresh::UseCached)
-            return dir.string();
-        if (const char* offline = std::getenv("PERLITE_OFFLINE"); offline && *offline && *offline != '0')
-            download = false;
-        if (!download) {
-            if (have && !fromServer)
-                LogWarn("The vanilla behavior pack in " + dir.string() + " is from an older Perlite; using it anyway");
-            return have ? dir.string() : std::string();
-        }
-        std::string error, url;
-        if (!LatestServer(url, error)) {
-            if (have)
-                return dir.string(); // offline or minecraft.net is down: the kept copy does
-            LogWarn("Could not look up the Bedrock Dedicated Server download: " + error);
-            return {};
-        }
-        const std::string want = std::string(kLayout) + " " + VersionOf(url);
-        if (have && marker == want)
-            return dir.string();
-        LogInfo("Downloading " + url + " for the vanilla behavior pack (the Minecraft EULA applies: "
-                "https://www.minecraft.net/eula); only its behavior packs are kept");
-        const auto began = std::chrono::steady_clock::now();
-        fs::create_directories(base, ec);
-        const fs::path zip = base / "bedrock-server-download.zip";
-        if (!DownloadTo(url, zip, error)) {
-            fs::remove(zip, ec);
-            LogWarn("Could not download the Bedrock Dedicated Server: " + error);
-            return have ? dir.string() : std::string();
-        }
-        size_t kept = 0;
-        const bool ok = ExtractPack(zip.string(), dir.string(), kept, error);
-        fs::remove(zip, ec);
-        if (!ok) {
-            LogWarn("Could not take the vanilla behavior pack from the Bedrock Dedicated Server: " + error);
-            return have ? dir.string() : std::string();
-        }
-        {
-            std::ofstream m(dir / kMarker);
-            m << want << '\n';
-        }
-        LogInfo("Kept the vanilla behavior pack of Bedrock Dedicated Server " + VersionOf(url) + ": " + std::to_string(kept) +
-                " files in " +
-                std::to_string(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - began).count()) +
-                " s");
-        return dir.string();
+    std::string Ensure(const std::string&, bool, Refresh) {
+        // Legacy API: never read a cached pack or access the network.
+        return {};
     }
 }

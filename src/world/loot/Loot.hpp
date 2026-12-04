@@ -49,6 +49,7 @@ namespace perlite {
     public:
         static LootTables& Instance();
 
+        void ResetOverrides();
         bool Has(const std::string& key) const;
         std::vector<LootDrop> Roll(const std::string& key, LootContext& ctx) const;
         bool Override(const std::string& key, const std::string& json, std::string& error);

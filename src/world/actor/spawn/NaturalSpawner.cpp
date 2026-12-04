@@ -94,10 +94,11 @@ namespace perlite {
         using Rules = bedrock::SpawnRules;
         const Rules* rules = World().Backend().BedrockSpawns();
         if (!rules || rules->Empty()) return;
-        const auto group = category == "monster" ? Rules::Category::Monster :
+        const bool aquaticMonster = category == "water_monster";
+        const auto group = category == "monster" || aquaticMonster ? Rules::Category::Monster :
                            category == "water_creature" ? Rules::Category::Water :
                            category == "ambient" ? Rules::Category::Ambient : Rules::Category::Creature;
-        const bool aquatic = group == Rules::Category::Water;
+        const bool aquatic = group == Rules::Category::Water || aquaticMonster;
         const auto players = server.PlayersIn(dimension);
         // The server currently has no light engine: keep the existing conservative sky/night test.
         // A future authoritative light query can replace this without changing the rule compiler.
@@ -130,7 +131,8 @@ namespace perlite {
             return out;
         };
         const int surface = SurfaceY(x,z);
-        if (chunkGen) candidateY = aquatic ? surface-2 : surface;
+        if (aquatic) candidateY = surface-2;
+        else if (chunkGen) candidateY = surface;
         if (aquatic && surface>kMinY+8 && rng()%3==0) candidateY=kMinY+2+static_cast<int>(rng()%static_cast<unsigned>(surface-kMinY-2));
         if (group == Rules::Category::Ambient) {
             // The ambient category includes cave bats, which must not be selected at the surface.
@@ -174,7 +176,7 @@ namespace perlite {
         for (int i=0;i<count;++i) {
             const int px=x+static_cast<int>(rng()%7)-3, pz=z+static_cast<int>(rng()%7)-3;
             if (std::find(taken.begin(),taken.end(),std::make_pair(px,pz))!=taken.end()) continue;
-            const int y=chunkGen && !aquatic ? SurfaceY(px,pz) : center->y;
+            const int y=chunkGen && group==Rules::Category::Creature && !aquatic ? SurfaceY(px,pz) : center->y;
             auto c=at(px,pz,y);
             if (!c) continue;
             c->context.ground=c->ground;
@@ -193,7 +195,10 @@ namespace perlite {
             if (crowded) continue;
             taken.emplace_back(px,pz);
             Mob* m=Spawn(type,px+0.5,c->y,pz+0.5,group==Rules::Category::Creature);
-            if (m && ((def->flags & mobflag::BabyOk) || (group==Rules::Category::Creature && VanillaEntities::Instance().Get(def->id) && VanillaEntities::Instance().Get(def->id)->animal.growTicks>0)) && rng()%20==0) m->baby=true;
+            if (m && ((def->flags & mobflag::BabyOk) || (group==Rules::Category::Creature && VanillaEntities::Instance().Get(def->id) && VanillaEntities::Instance().Get(def->id)->animal.growTicks>0)) && rng()%20==0) {
+                m->baby=true;
+                NotifyAnimal(*m);
+            }
         }
     }
 
@@ -254,11 +259,14 @@ namespace perlite {
                     SpawnPack("monster", x, z, y, false);
             }
             if (water < static_cast<int>(5 * n) && rng() % 4 == 0)
-                SpawnPack("water_creature", x, z, surface, true);
+                SpawnPack("water_creature", x, z, surface, !World().Backend().BedrockSpawns());
+            if (World().Backend().BedrockSpawns() && server.Config().difficulty > 0 &&
+                monsters < static_cast<int>(40*n) && rng()%8==0)
+                SpawnBedrockPack("water_monster",x,z,surface-2,false);
             if (World().Backend().BedrockSpawns() && creatures < static_cast<int>(10*n) && rng()%8==0)
                 SpawnPack("creature",x,z,surface,false);
             if (ambient < static_cast<int>(8 * n) && rng() % 8 == 0 && (!Day() || World().Backend().BedrockSpawns()))
-                SpawnPack("ambient", x, z, surface, true);
+                SpawnPack("ambient", x, z, surface, !World().Backend().BedrockSpawns());
         }
     }
 }

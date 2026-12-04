@@ -700,7 +700,18 @@ namespace perlite::structure {
             if (!def.build || !def.build(random, probe, store.get(), chunkX, chunkZ, *start) || start->pieces.empty())
                 return nullptr;
         } else if (!store) {
-            return nullptr; // template structures need the pack
+            // Independently authored native layouts; no external template assets.
+            const int x = chunkX * 16 + 8, z = chunkZ * 16 + 8;
+            const int surface = probe.ground ? probe.ground(x, z) : probe.surface(x, z);
+            const std::string_view name = def.name;
+            const int sampleY = name == "ancient_city" ? -45 : surface - 1;
+            if (!def.biomes.empty()) {
+                const int b = probe.biome(x, sampleY, z);
+                if (b < 0 || b >= vanilla::kBiomeCount ||
+                    std::ranges::find(def.biomes, std::string_view(vanilla::kBiomes[b].java)) == def.biomes.end()) return nullptr;
+            }
+            WorldRandom random = LargeFeature(probe.seed, chunkX, chunkZ);
+            if (!BuildNativeStructure(name, random, probe, chunkX, chunkZ, *start) || start->pieces.empty()) return nullptr;
         } else if (def.kind == Kind::Jigsaw) {
             if (!Assemble(def, *start, chunkX, chunkZ))
                 return nullptr;

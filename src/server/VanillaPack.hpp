@@ -7,18 +7,10 @@
 
 namespace perlite::vanillapack {
 
-    // Mojang's vanilla behavior pack is not shipped with Perlite. On first start the latest
-    // Bedrock Dedicated Server is downloaded from minecraft.net (its use is under the Minecraft
-    // EULA, https://www.minecraft.net/eula) and only its behavior packs are kept: the vanilla pack
-    // and the versioned packs stacked on it (vanilla_1.14 ... the newest), merged in version order
-    // the way the game stacks them, with the packed .brarchive files unpacked. The result lives in
-    // <data folder>/vanilla_behavior_pack (entities, shapes, recipes, structures, loot_tables,
-    // spawn rules, biomes, features and the rest); the server download itself is deleted.
-
+    // Offline reference tooling only. The production server does not load or download these packs.
     enum class Refresh { CheckLatest, UseCached };
 
-    // Load the override or cache, fetching a replacement when needed.
-    // UseCached keeps a complete copy in the current layout without an online version check.
+    // Retired compatibility API; always returns an empty path.
     std::string Ensure(const std::string& dataDir, bool download, Refresh refresh = Refresh::CheckLatest);
 
     // Whether a pack folder has structure templates and loot tables.

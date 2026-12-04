@@ -8,7 +8,7 @@ namespace perlite {
         }
         const VanillaAnimal* Rules(const Mob& m) {
             if(!Supported(m.def->id))return nullptr;
-            if(const auto* v=VanillaEntities::Instance().Get(m.def->id);v&&v->animal.growTicks>0)return &v->animal;
+            if(const auto* v=VanillaEntities::Instance().Get(m.def->id);v&&v->animal.growTicks>0&&!v->animal.breed.empty())return &v->animal;
             static const auto fallback=[] {
                 std::unordered_map<std::string,VanillaAnimal> out;
                 auto add=[&](std::string n,std::initializer_list<const char*> items) {
@@ -36,7 +36,7 @@ namespace perlite {
     }
     void ActorManager::InitAnimal(Mob& m) {
         if(std::string_view(m.def->id)=="minecraft:sheep") {
-            // Temperate spawn distribution from the BDS pack; climate-specific palettes are not yet applied.
+            // Approximate native temperate distribution; climate-specific palettes are not yet applied.
             const int n=static_cast<int>(rng()%100000);
             m.color=n<81836?0:n<86836?15:n<91836?8:n<96836?7:n<99836?12:6;
         }

@@ -7,6 +7,7 @@
 #include "world/level/block/BlockCatalog.hpp"
 #include "world/inventory/ItemNbt.hpp"
 #include <algorithm>
+#include <cstdlib>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -27,8 +28,9 @@ int main(int argc,char** argv){
     Server s(cfg);std::string err;if(!s.Start(err)){std::fprintf(stderr,"%s\n",err.c_str());return 1;}
     s.SetRule("domobspawning",0);std::mt19937 rng(42);bl::Context ctx;
     if(pack){
-        CHECK(!s.Config().resolvedVanillaPack.empty());
-        auto coverage=bl::Load(s.Config().resolvedVanillaPack);std::printf("pack native loot tables: %zu / %zu\n",coverage.supported,coverage.read);CHECK(coverage.read>=300&&coverage.supported>=100);
+        const char* fixture=std::getenv("PERLITE_VANILLA_PACK");
+        if(!fixture||!*fixture){std::fprintf(stderr,"Set PERLITE_VANILLA_PACK to an offline reference fixture\n");return 1;}
+        auto coverage=bl::Load(fixture);std::printf("pack native loot tables: %zu / %zu\n",coverage.supported,coverage.read);CHECK(coverage.read>=300&&coverage.supported>=100);
         for(int i=0;i<128;++i){
             ctx.burning=false;auto cow=rolls("entities/cow",ctx,rng);CHECK(count(cow,"beef")>=1&&count(cow,"beef")<=3&&count(cow,"leather")<=2);
             ctx.burning=true;auto cooked=rolls("entities/cow",ctx,rng);CHECK(count(cooked,"cooked_beef")>=1&&count(cooked,"cooked_beef")<=3&&count(cooked,"beef")==0);
@@ -41,7 +43,7 @@ int main(int argc,char** argv){
         // Sample each schema-supported table. Runtime item aliases and context-dependent
         // functions are audited separately from schema coverage.
         size_t tested=0, complete=0, rollsFailed=0;
-        const auto lootRoot=fs::path(s.Config().resolvedVanillaPack)/"loot_tables";
+        const auto lootRoot=fs::path(fixture)/"loot_tables";
         for(const auto& file:fs::recursive_directory_iterator(lootRoot)) {
             if(!file.is_regular_file()||file.path().extension()!=".json")continue;
             auto key=file.path().lexically_relative(lootRoot).generic_string();key.resize(key.size()-5);

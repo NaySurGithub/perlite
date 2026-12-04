@@ -388,9 +388,26 @@ static void TestPluginHost(const char* wasm) {
     MockApi api2;
     PluginHost host2(api2);
     std::string error;
-    CHECK(!host2.LoadFile((dir / "client_only.wasm").string(), error) && error.contains("not for servers"));
+    CHECK(!host2.LoadFile((dir / "client_only.wasm").string(), error) && error.contains("does not target the server"));
     CHECK(host2.LoadFile((dir / "both.wasm").string(), error));
     host2.UnloadAll();
+    // The embedded host uses the supplied manifest rather than a neighbouring JSON file.
+    MockApi api3;
+    PluginHost host3(api3);
+    const auto local = (dir / "local_world").string();
+    const std::vector<EmbeddedPlugin> mods = {
+        {"rejected_client", (dir / "both.wasm").string(), R"({"name":"client","target":"client"})", ~0u},
+        {"invalid_id/escape", (dir / "both.wasm").string(), R"({"name":"escape","target":"server"})", ~0u},
+        {"approved_server", (dir / "both.wasm").string(), R"({"name":"approved_server","target":["client","server"]})", ~0u},
+    };
+    host3.LoadEmbedded(mods, local);
+    const auto embedded = host3.List();
+    CHECK(embedded.size() == 1 && embedded[0].name == "approved_server");
+    host3.Dispatch<abi::Event::PlayerJoin>({7, "Alice"});
+    CHECK(api3.messages.size() == 1 && api3.messages[0] == "7:Welcome, Alice!");
+    host3.UnloadAll();
+    host3.LoadEmbedded({}, local);
+    CHECK(host3.List().empty());
     fs::remove_all(dir);
 }
 

@@ -402,8 +402,7 @@ namespace perlite {
                                    "] (" + std::to_string(distance) + " blocks away)";
                         } else if (!available) {
                             text = "§cCould not find a structure of type \"" + name +
-                                   "\": this world's generator places no structures (the structure templates come "
-                                   "from the vanilla behavior pack, which is not installed)";
+                                   "\": this world's generator does not place this structure";
                         } else {
                             text = "§cCould not find a structure of type \"" + name + "\" within 6400 blocks";
                         }

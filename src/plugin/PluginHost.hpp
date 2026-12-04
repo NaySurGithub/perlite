@@ -1,6 +1,7 @@
 #pragma once
 #include "common/TaskGroup.hpp"
 #include "plugin/PluginApi.hpp"
+#include "server/Config.hpp"
 
 #include "perlin/host.hpp"
 
@@ -36,7 +37,9 @@ namespace perlite {
         PluginHost& operator=(const PluginHost&) = delete;
 
         void LoadDirectory(const std::string& dir);
-        bool LoadFile(const std::string& path, std::string& error);
+        void LoadEmbedded(const std::vector<EmbeddedPlugin>& mods, const std::string& worldDirectory);
+        bool LoadFile(const std::string& path, std::string& error,
+                      const EmbeddedPlugin* embedded = nullptr, const std::string& worldDirectory = {});
         void UnloadAll();
         void Pump();
 

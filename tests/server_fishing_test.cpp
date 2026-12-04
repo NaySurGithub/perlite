@@ -1,4 +1,5 @@
 #include "test_util.hpp"
+#include <cstdlib>
 #include "support/LoopbackClient.hpp"
 #include "server/Server.hpp"
 #include "network/session/Session.hpp"
@@ -31,7 +32,9 @@ int main(int argc,char** argv){
     // Verify that the actual BDS fishing graph (including treasure) rolls, and
     // randomized enchantment output is constrained to legal rod/bow/book types.
     if(argc>1&&std::string(argv[1])=="--pack"){
-        CHECK(!s.Config().resolvedVanillaPack.empty());
+        const char* fixture=std::getenv("PERLITE_VANILLA_PACK");
+        if(!fixture||!*fixture){std::fprintf(stderr,"Set PERLITE_VANILLA_PACK to an offline reference fixture\n");return 1;}
+        bedrockloot::Load(fixture);
         for(auto key:{"gameplay/fishing","gameplay/jungle_fishing","gameplay/fishing/treasure"})CHECK(bedrockloot::Supported(key));
         std::mt19937 rng(42);int enchanted=0;bedrockloot::Context ctx;
         for(int i=0;i<512;++i){ctx.luck=i%4;auto result=bedrockloot::Roll("gameplay/fishing/treasure",ctx,rng);CHECK(result&&result->size()==1);if(!result||result->empty())continue;const auto& it=result->front();if(it.networkId==item("bow")||it.networkId==item("fishing_rod")||it.networkId==item("enchanted_book")){CHECK(!it.enchants.empty());++enchanted;for(const auto& [id,l]:it.enchants){CHECK(l>0);if(it.networkId==item("fishing_rod"))CHECK(id==17||id==23||id==24||id==26||id==28);if(it.networkId==item("bow"))CHECK(id==17||(id>=19&&id<=22)||id==26||id==28);}CHECK(!(it.Enchant(22)&&it.Enchant(26)));}}

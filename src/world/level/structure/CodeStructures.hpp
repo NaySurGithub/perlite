@@ -37,6 +37,8 @@ namespace perlite::structure {
 
     using vanilla::WorldRandom;
 
+    bool BuildNativeStructure(std::string_view name, WorldRandom& r, const WorldProbe& probe, int chunkX, int chunkZ, Start& start);
+
     // Each fills `start` with its pieces; false when nothing generates here.
     bool BuildDesertPyramid(WorldRandom& r, const WorldProbe& probe, int chunkX, int chunkZ, Start& start);
     bool BuildJunglePyramid(WorldRandom& r, const WorldProbe& probe, int chunkX, int chunkZ, Start& start);

@@ -34,6 +34,7 @@ namespace perlite {
         mods::GuestExports exports;
         mods::Subscriptions subscriptions = mods::AllEvents();
         uint32_t apiRevision = mods::kDefaultApiRevision;
+        uint32_t permissions = ~0u;
         std::set<std::string> commands;
         std::map<std::string, std::string> settings;
         std::unique_ptr<util::SocketSet> sockets;
@@ -117,6 +118,7 @@ namespace perlite {
             return list;
         });
         ops.Handle<Op::SocketOpen>([this](Ctx& c, const abi::SocketOpenRequest& r) -> Result<void> {
+            if (!(c.permissions & static_cast<uint32_t>(abi::Permission::Sockets))) return std::unexpected(Status::Denied);
             Plugin* p = Find(c.plugin);
             if (!p)
                 return std::unexpected(Status::NotFound);
@@ -132,12 +134,14 @@ namespace perlite {
             return FromSocket(p->sockets->Open(std::move(o)));
         });
         ops.Handle<Op::SocketSend>([this](Ctx& c, const abi::SocketSendRequest& r) -> Result<void> {
+            if (!(c.permissions & static_cast<uint32_t>(abi::Permission::Sockets))) return std::unexpected(Status::Denied);
             Plugin* p = Find(c.plugin);
             if (!p || !p->sockets)
                 return std::unexpected(Status::NotFound);
             return FromSocket(p->sockets->Send(r.id, r.binary, r.data));
         });
         ops.Handle<Op::SocketClose>([this](Ctx& c, const abi::SocketCloseRequest& r) -> Result<void> {
+            if (!(c.permissions & static_cast<uint32_t>(abi::Permission::Sockets))) return std::unexpected(Status::Denied);
             Plugin* p = Find(c.plugin);
             if (!p || !p->sockets)
                 return std::unexpected(Status::NotFound);
@@ -265,6 +269,7 @@ namespace perlite {
             return {};
         });
         ops.Handle<Op::HttpRequest>([this](Ctx& c, const abi::HttpRequestRequest& r) -> Result<void> {
+            if (!(c.permissions & static_cast<uint32_t>(abi::Permission::Network))) return std::unexpected(Status::Denied);
 #ifdef PERLITE_PLUGIN_HTTP
             static const std::set<std::string> methods = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD"};
             if (!methods.contains(r.method) || r.body.size() > (4u << 20) || r.headers.size() > 64)
@@ -392,7 +397,17 @@ namespace perlite {
         DispatchEncoded(abi::Event::ModsLoaded, {});
     }
 
-    bool PluginHost::LoadFile(const std::string& path, std::string& error) {
+    void PluginHost::LoadEmbedded(const std::vector<EmbeddedPlugin>& entries, const std::string& worldDirectory) {
+        for (const auto& entry : entries) {
+            std::string error;
+            if (!LoadFile(entry.path, error, &entry, worldDirectory))
+                LogWarn("Singleplayer plugin " + entry.id + " not loaded: " + error);
+        }
+        DispatchEncoded(abi::Event::ModsLoaded, {});
+    }
+
+    bool PluginHost::LoadFile(const std::string& path, std::string& error,
+                              const EmbeddedPlugin* embedded, const std::string& worldDirectory) {
         auto plugin = std::make_unique<Plugin>();
         plugin->info.file = path;
         plugin->info.name = fs::path(path).stem().string();
@@ -401,35 +416,40 @@ namespace perlite {
             error = "cannot read the file";
             return false;
         }
-        if (std::string text; file::Read(fs::path(path).replace_extension(".json").string(), text)) {
-            json::Value manifest;
-            if (json::Parse(text, manifest)) {
-                if (std::string name = manifest["name"].String(); !name.empty())
-                    plugin->info.name = std::move(name);
-                plugin->info.version = manifest["version"].String();
-                plugin->info.author = manifest["author"].String();
-                plugin->info.description = manifest["description"].String();
-                // Which programs the mod is for: a mod made only for the game is not run here.
-                const json::Value& target = manifest["target"];
-                if (!target.items.empty() || target.IsString()) {
-                    bool server = false;
-                    std::string named;
-                    const auto check = [&](const std::string& t) {
-                        named += (named.empty() ? "" : ", ") + t;
-                        server = server || t == "server";
-                    };
-                    if (target.IsString())
-                        check(target.String());
-                    for (const json::Value& t : target.items)
-                        check(t.String());
-                    if (!server) {
-                        error = "made for " + named + ", not for servers (its manifest's target)";
-                        return false;
-                    }
-                }
+        std::string text;
+        if (embedded) text = embedded->manifest;
+        else file::Read(fs::path(path).replace_extension(".json").string(), text);
+        json::Value manifest;
+        bool explicitServer = false;
+        if (json::Parse(text, manifest) && manifest.IsObject()) {
+            if (std::string name = manifest["name"].String(); !name.empty()) plugin->info.name = std::move(name);
+            plugin->info.version = manifest["version"].String();
+            plugin->info.author = manifest["author"].String();
+            plugin->info.description = manifest["description"].String();
+            const auto& target = manifest["target"];
+            explicitServer = target.String() == "server";
+            if (target.IsArray()) for (const auto& v : target.items) explicitServer |= v.String() == "server";
+            if ((target.IsString() || target.IsArray()) && !explicitServer) {
+                error = "manifest does not target the server";
+                return false;
             }
         }
-        plugin->dataDir = (fs::path(path).parent_path() / "data" / plugin->info.name).string();
+        const auto validId = [](const std::string& id) {
+            return !id.empty() && id != "." && id != ".." && id.find_first_of("/\\:") == std::string::npos &&
+                   id.find('\0') == std::string::npos;
+        };
+        if (Find(plugin->info.name)) { error = "duplicate plugin name"; return false; }
+        if (embedded) {
+            if (!explicitServer || !validId(embedded->id) || worldDirectory.empty()) {
+                error = "invalid or non-server host plugin";
+                return false;
+            }
+            plugin->permissions = embedded->permissions;
+            plugin->dataDir = (fs::path(worldDirectory) / "perlite_mods" / embedded->id).string();
+        } else {
+            const std::string id = validId(plugin->info.name) ? plugin->info.name : fs::path(path).stem().string();
+            plugin->dataDir = (fs::path(path).parent_path() / "data" / id).string();
+        }
         LoadSettings(*plugin);
 
         Plugin* raw = plugin.get();
@@ -437,9 +457,9 @@ namespace perlite {
         const std::string pluginName = raw->info.name;
         const auto call = [this, raw](uint32_t op, std::span<const uint8_t> in, uint8_t* out, uint32_t cap,
                                       std::string&) {
-            PluginCall ctx{raw->info.name, raw->dataDir};
+            PluginCall ctx{raw->info.name, raw->dataDir, raw->permissions};
             abi::Writer reply;
-            const Status status = ops.Call(ctx, op, in, reply, ~0u);
+            const Status status = ops.Call(ctx, op, in, reply, raw->permissions);
             return mods::Reply(status, reply, out, cap);
         };
         const auto log = [pluginName](const std::string& text) { LogInfo("[" + pluginName + "] " + text); };

@@ -11,7 +11,6 @@
 #include "world/actor/mob/MobRegistry.hpp"
 #include "world/actor/mob/VanillaEntities.hpp"
 #include "world/level/block/VoxelShapes.hpp"
-#include "server/VanillaPack.hpp"
 #include "server/vanilla/BedrockData.hpp"
 #include "server/vanilla/CreativeCatalog.hpp"
 #include "server/vanilla/CreativeCatalogData.hpp"
@@ -103,7 +102,12 @@ namespace perlite {
             config.blockNetworkIdsAreHashes = true;
         }
         {
+            // The embedding host runs one world at a time. Registrations from its previous
+            // server instance must not survive disabling or removing a mod.
+            MobRegistry::Instance().ClearContent();
+            LootTables::Instance().ResetOverrides();
             BlockCatalog& catalog = BlockCatalog::Instance();
+            catalog.ClearContentAliases();
             std::string catalogError;
             const std::string states = BlockCatalog::FindFile(config.blockDataDir, "block_states.json");
             const std::string names = BlockCatalog::FindFile(config.blockDataDir, "block_destroy.tsv");
@@ -159,41 +163,17 @@ namespace perlite {
             if (const CatalogItem* shield = catalog.ItemByName("minecraft:shield"))
                 net::context::SetShieldItemID(shield->networkId);
             BuildItemPackets();
-            // Mob sizes, scale, health and speed, the block shapes, recipes, structures and loot
-            // come from Mojang's vanilla behavior pack, kept from the Bedrock Dedicated Server
-            // download on first start (it is not shipped with Perlite).
-            const auto refresh = config.loopbackOnly ? vanillapack::Refresh::UseCached
-                                                      : vanillapack::Refresh::CheckLatest;
-            const std::string pack = vanillapack::Ensure(config.vanillaPackDir.empty() ? config.dataDir : config.vanillaPackDir,
-                                                         config.downloadVanillaPack || config.downloadStructures, refresh);
-            config.resolvedVanillaPack = pack;
+            // Native gameplay catalogs are authoritative. Never discover or import a BDS pack.
+            config.resolvedVanillaPack.clear();
+            config.structurePack.clear();
             config.vanillaPackResolved = true;
-            {
-                Recipes::Instance().SetPackDir(pack);
-                const auto lootCoverage=bedrockloot::Load(pack);
-                if(lootCoverage.read) LogInfo("Bedrock loot tables: " + std::to_string(lootCoverage.supported) + " of " + std::to_string(lootCoverage.read) + " parsed tables supported");
-                const size_t read = VanillaEntities::Instance().Load(pack);
-                if (read > 0) {
-                    const size_t matched = MobRegistry::Instance().ApplyVanilla(VanillaEntities::Instance());
-                    LogInfo("Vanilla behavior pack: " + std::to_string(read) + " entities read, " +
-                            std::to_string(matched) + " mobs updated from it");
-                } else {
-                    LogWarn("No vanilla behavior pack: mobs use built-in sizes");
-                }
-                const size_t shapes = VoxelShapes::Instance().Load(pack);
-                if (shapes > 0)
-                    LogInfo("Loaded " + std::to_string(shapes) + " block shapes");
-                else
-                    LogWarn("No block shapes (they come from the vanilla behavior pack): clients use full cubes");
-            }
-            // Structure templates and chest loot: a pack beside the server, or the vanilla pack
-            // kept from the Bedrock Dedicated Server download.
-            if (config.structurePack.empty() && !structure::TemplateStore::Find("", config.dataDir)) {
-                if (vanillapack::HasStructures(pack))
-                    config.structurePack = pack;
-                else
-                    LogWarn("No structure templates: villages, bastions and other template structures will not generate");
-            }
+            config.downloadVanillaPack = config.downloadStructures = false;
+            Recipes::Instance().SetPackDir({});
+            bedrockloot::Load({});
+            VanillaEntities::Instance().LoadBuiltin();
+            MobRegistry::Instance().ApplyVanilla(VanillaEntities::Instance());
+            VoxelShapes::Instance().LoadBuiltin();
+            LogInfo("Using built-in gameplay, spawning, terrain and crafting rules (no BDS assets)");
             Recipes::Instance().Load();
         }
         BackendChoice choice = CreateTerrainBackend(config);
@@ -229,14 +209,6 @@ namespace perlite {
         spawnSettlePending = !levelLoaded;
 
         RegisterBuiltins();
-
-        if(storage)for(int d=0;d<kDimensionCount;++d) {
-            nbt::Value data;
-            if(!storage->LoadActors(d,data)||!MobsIn(d).LoadPersistent(data)) {
-                error="invalid or unsupported saved Perlite actors in dimension "+std::to_string(d)+"; restore a backup or migrate the actor data";
-                return false;
-            }
-        }
 
         std::string listenError;
         if (!loopback->Start(events, listenError)) {
@@ -295,7 +267,26 @@ namespace perlite {
                         allowList.Path());
         }
         packs.Load(config.loopbackOnly ? std::string() : config.dataDir, config.texturepackRequired);
-        plugins->LoadDirectory(config.pluginDir);
+        if (config.loopbackOnly && config.hostPluginsProvided) {
+            // A separate server instance and data directory for each local save.
+            std::string folder = !config.worldFolder.empty() ? config.worldFolder : config.levelName;
+            for (char& c : folder) if (std::string_view("/\\:*?\"<>|").find(c) != std::string_view::npos) c = '_';
+            if (folder.empty() || folder == "." || folder == "..") folder = "world";
+            const std::string worldDirectory = storage ? storage->Directory() :
+                (std::filesystem::path(config.dataDir) / "worlds" / folder).string();
+            plugins->LoadEmbedded(config.hostPlugins, worldDirectory);
+        } else plugins->LoadDirectory(config.pluginDir);
+        if(storage)for(int d=0;d<kDimensionCount;++d) {
+            nbt::Value data;
+            if(!storage->LoadActors(d,data)||!MobsIn(d).LoadPersistent(data)) {
+                error="invalid or unsupported saved Perlite actors in dimension "+std::to_string(d)+"; restore a backup or enable its required mods";
+                plugins->UnloadAll();
+                if (nethernet) nethernet->Stop();
+                loopback->Stop();
+                return false;
+            }
+        }
+
         started = true;
         PrepareSpawnArea();
         LogInfo("Done (" + [&] {

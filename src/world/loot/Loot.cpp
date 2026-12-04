@@ -245,6 +245,14 @@ namespace perlite {
         }
     }
 
+    void LootTables::ResetOverrides() {
+        while (!impl->overrides.empty()) {
+            const std::string key = impl->overrides.begin()->first;
+            std::string ignored;
+            Override(key, {}, ignored);
+        }
+    }
+
     bool LootTables::Override(const std::string& key, const std::string& text, std::string& error) {
         if (key.empty() || key.size() > 256) {
             error = "bad key";

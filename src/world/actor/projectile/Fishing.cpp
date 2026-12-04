@@ -51,10 +51,34 @@ namespace {
             }return out;
         }
         if(auto loot=bedrockloot::Roll(key,ctx,rng))return *loot;
-        // Without the pack, a small fish-only fallback preserves basic fishing.
-        const int pick=Draw(rng,1,100);
-        const char* name=pick<=60?"minecraft:cod":pick<=85?"minecraft:salmon":pick<=87?"minecraft:tropical_fish":"minecraft:pufferfish";
-        ItemStack out;if(const auto* item=BlockCatalog::Instance().ItemByName(name)){out.networkId=item->networkId;out.count=1;}
+        // Native weighted categories; luck shifts junk into treasure. No external loot pack.
+        const int category=Draw(rng,1,100), luck=ctx.luck;
+        const char* name=nullptr;
+        bool enchanted=false;
+        if(category<=5+2*luck){
+            static constexpr const char* treasure[]={"minecraft:name_tag","minecraft:saddle","minecraft:nautilus_shell","minecraft:bow","minecraft:fishing_rod","minecraft:enchanted_book"};
+            name=treasure[Draw(rng,0,5)];
+            enchanted=std::string_view(name)=="minecraft:bow"||std::string_view(name)=="minecraft:fishing_rod"||std::string_view(name)=="minecraft:enchanted_book";
+        }else if(category<=15+luck){
+            static constexpr const char* junk[]={"minecraft:leather","minecraft:leather_boots","minecraft:stick","minecraft:string","minecraft:bowl","minecraft:bone","minecraft:rotten_flesh","minecraft:ink_sac","minecraft:tripwire_hook"};
+            name=junk[Draw(rng,0,8)];
+            if(Jungle(server.World(dim),At(h.x,h.y,h.z)) && Draw(rng,0,3)==0)name="minecraft:bamboo";
+        }else{
+            const int pick=Draw(rng,1,100);
+            name=pick<=60?"minecraft:cod":pick<=85?"minecraft:salmon":pick<=87?"minecraft:tropical_fish":"minecraft:pufferfish";
+        }
+        ItemStack out;
+        if(const auto* item=BlockCatalog::Instance().ItemByName(name)){
+            out.networkId=item->networkId;out.count=1;
+            if(enchanted){
+                const std::string_view n(name);
+                if(n=="minecraft:bow")out.enchants={{19,Draw(rng,1,4)},{17,Draw(rng,1,3)}};
+                else if(n=="minecraft:fishing_rod")out.enchants={{23,Draw(rng,1,3)},{17,Draw(rng,1,3)}};
+                else out.enchants={{17,Draw(rng,1,3)}};
+                const int durability=MaxDurability(out.networkId);
+                if(durability>1)out.damage=Draw(rng,durability/2,durability-1);
+            }
+        }
         return out.Empty()?std::vector<ItemStack>{}:std::vector<ItemStack>{out};
     }
 }

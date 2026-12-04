@@ -91,7 +91,6 @@ set(PERLITE_SOURCES
     src/server/Fire.cpp
     src/server/Fluids.cpp
     src/server/RandomTicks.cpp
-    src/server/VanillaPack.cpp
     src/server/ServerData.cpp
     src/server/vanilla/BedrockData.cpp
     src/server/vanilla/CreativeCatalog.cpp

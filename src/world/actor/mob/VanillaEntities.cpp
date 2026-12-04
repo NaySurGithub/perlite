@@ -1,4 +1,5 @@
 #include "world/actor/mob/VanillaEntities.hpp"
+#include "world/actor/mob/NativeMobRules.hpp"
 
 #include "common/FileIo.hpp"
 #include "common/Json.hpp"
@@ -355,6 +356,11 @@ namespace perlite {
             out.height = out.sizes.back().height;
         }
         return true;
+    }
+
+    size_t VanillaEntities::LoadBuiltin() {
+        entities=NativeMobRules();
+        return entities.size();
     }
 
     size_t VanillaEntities::Load(const std::string& behaviorPackDir) {

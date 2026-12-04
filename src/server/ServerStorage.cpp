@@ -28,6 +28,7 @@ namespace perlite {
             if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' ||
                 c == '>' || c == '|')
                 c = '_';
+        if (name == "." || name == "..") name = "world";
         const fs::path dir = fs::path(config.dataDir) / "worlds" / name;
         auto world = std::make_unique<WorldStorage>();
         std::string why;

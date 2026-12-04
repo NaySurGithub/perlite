@@ -2,7 +2,6 @@
 #include "world/actor/ActorManager.hpp"
 #include "world/actor/mob/MobRegistry.hpp"
 #include "world/level/block/Waterlog.hpp"
-#include "server/VanillaPack.hpp"
 #include "server/Server.hpp"
 #include "common/Log.hpp"
 #include "common/Json.hpp"
@@ -1331,9 +1330,6 @@ namespace perlite {
                 std::vector<std::string> out;
                 if (const auto store = structure::TemplateStore::Find(config.structurePack, config.dataDir))
                     out.push_back(std::filesystem::path(store->Directory()).parent_path().string());
-                const std::string vanilla = vanillapack::Ensure(config.vanillaPackDir.empty() ? config.dataDir : config.vanillaPackDir, false);
-                if (!vanilla.empty())
-                    out.push_back(vanilla);
                 return out;
             }();
             std::ifstream in;

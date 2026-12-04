@@ -14,6 +14,7 @@ namespace perlite {
     struct PluginCall {
         const std::string& plugin;
         const std::string& dataDir;
+        uint32_t permissions = ~0u;
     };
 
     class PluginApi : public abi::host::ServerService<PluginCall> {

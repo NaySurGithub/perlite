@@ -169,6 +169,105 @@ namespace perlite::structure {
     }
 
     // --- Desert pyramid -------------------------------------------------------------------------
+    // Original procedural structures. Deliberately not copies of Mojang's templates.
+    bool BuildNativeStructure(std::string_view name, WorldRandom& r, const WorldProbe& p, int cx, int cz, Start& out) {
+        const int x = cx * 16 + 8, z = cz * 16 + 8;
+        const auto ground = [&](int a, int b) { return p.ground ? p.ground(a,b) : p.surface(a,b); };
+        const auto place = [&](Builder& b, int bx, int y, int bz) {
+            if (y < p.minY || y + b.SizeY() - 1 > p.maxY) return;
+            AddPiece(out, b.Done(), 0, bx, y, bz);
+        };
+        if (name.starts_with("village_")) {
+            const bool desert = name == "village_desert";
+            const std::string wood = name == "village_taiga" || name == "village_snowy" ? "spruce" : name == "village_savanna" ? "acacia" : "oak";
+            const std::string wall = desert ? "minecraft:sandstone" : "minecraft:" + wood + "_planks";
+            const std::string roof = desert ? "minecraft:cut_sandstone" : "minecraft:" + wood + "_planks";
+            Builder center("perlite:village_well", 7, 5, 7);
+            center.Fill(1,0,1,5,0,5,"minecraft:cobblestone");
+            center.Hollow(1,1,1,5,3,5,"minecraft:cobblestone", "");
+            center.Fill(2,2,2,4,3,4,"minecraft:water");
+            center.Fill(1,3,1,5,3,5,"minecraft:air");
+            center.Mob(0,1,0,"minecraft:villager_v2");
+            place(center,x-3,ground(x,z)-1,z-3);
+            const int houses = 4 + r.NextInt(3);
+            for (int i=0; i<houses; ++i) {
+                const int bx=x+(i%2 ? 10 : -17), bz=z-17+(i/2)*13;
+                const int y=ground(bx+3,bz+3)-1;
+                if (std::abs(y-ground(x,z))>12) continue;
+                Builder house("perlite:village_house", 7, 7, 7);
+                house.Hollow(0,0,0,6,4,6,wall);
+                house.Fill(3,1,0,3,2,0,"minecraft:air");
+                house.Set(0,2,3,"minecraft:glass"); house.Set(6,2,3,"minecraft:glass");
+                for(int h=0;h<3;++h)house.Fill(h,4+h,0,6-h,4+h,6,roof);
+                house.Set(1,1,1,"minecraft:crafting_table");
+                house.Set(5,1,5,"minecraft:torch");
+                house.Chest(5,1,1,"south","chests/village/village_plains_house");
+                house.Mob(3,1,3,"minecraft:villager_v2");
+                for(int a=0;a<7;++a)for(int b=0;b<7;++b)house.Support(a,b);
+                place(house,bx,y,bz);
+            }
+        } else if (name == "pillager_outpost") {
+            Builder b("perlite:watchtower", 9, 19, 9);
+            b.Hollow(1,0,1,7,17,7,"minecraft:dark_oak_planks");
+            for(int y=4;y<17;y+=4){b.Fill(1,y,1,7,y,7,"minecraft:dark_oak_planks");b.Set(3,y,3,"minecraft:air");}
+            for(int y=1;y<17;++y)b.Set(3,y,3,"minecraft:ladder[facing=north]");
+            b.Fill(4,1,1,4,2,1,"minecraft:air"); b.Fill(0,18,0,8,18,8,"minecraft:dark_oak_planks");
+            b.Chest(5,17,5,"south","chests/pillager_outpost"); b.Mob(4,17,4,"minecraft:pillager");
+            place(b,x-4,ground(x,z)-1,z-4);
+        } else if (name == "bastion_remnant") {
+            const int y=std::clamp(33+r.NextInt(12),p.minY,p.maxY-17);
+            Builder b("perlite:bastion_hall", 27, 17, 21);
+            b.Hollow(0,0,0,26,15,20,"minecraft:polished_blackstone_bricks");
+            b.Fill(12,1,0,14,4,0,"minecraft:air");
+            for(int a=2;a<26;a+=6) for(int q:{2,18}) b.Fill(a,1,q,a+1,14,q+1,"minecraft:blackstone");
+            b.Fill(4,1,5,22,1,15,"minecraft:polished_blackstone");
+            b.Fill(10,2,8,16,2,12,"minecraft:gold_block");
+            b.Chest(3,2,4,"south","chests/bastion_treasure"); b.Chest(23,2,16,"north","chests/bastion_other");
+            for(int a:{6,19})b.Mob(a,2,8,"minecraft:piglin_brute");
+            place(b,x-13,y,z-10);
+        } else if (name == "igloo") {
+            Builder b("perlite:igloo",7,5,7); b.Hollow(0,0,0,6,3,6,"minecraft:snow_block");
+            b.Fill(1,4,1,5,4,5,"minecraft:snow_block"); b.Fill(3,1,0,3,2,0,"minecraft:air");
+            b.Set(1,1,1,"minecraft:crafting_table"); b.Set(5,1,1,"minecraft:furnace[facing=south]");
+            place(b,x-3,ground(x,z)-1,z-3);
+        } else if (name == "shipwreck") {
+            Builder b("perlite:shipwreck",7,8,19);
+            b.Hollow(1,0,1,5,4,17,"minecraft:oak_planks");
+            b.Fill(2,4,5,4,4,13,"minecraft:air"); b.Fill(3,4,8,3,7,8,"minecraft:oak_log");
+            b.Chest(2,1,3,"south","chests/shipwreck_supply"); b.Chest(4,1,15,"north","chests/shipwreck_treasure");
+            place(b,x-3,ground(x,z)-2,z-9);
+        } else if (name == "ocean_ruin") {
+            Builder b("perlite:ocean_ruin",9,6,9); b.Hollow(0,0,0,8,4,8,"minecraft:stone_bricks", "minecraft:water");
+            for(int a=1;a<8;a+=2)b.Fill(a,3,0,a,4,0,"minecraft:water");
+            b.Chest(2,1,2,"south","chests/underwater_ruin_small"); place(b,x-4,ground(x,z)-1,z-4);
+        } else if (name.starts_with("ruined_portal")) {
+            Builder b("perlite:ruined_portal",9,8,7);
+            b.Fill(0,0,0,8,0,6,"minecraft:netherrack");
+            b.Fill(2,1,3,2,5,3,"minecraft:obsidian"); b.Fill(6,1,3,6,4,3,"minecraft:obsidian");
+            b.Fill(2,1,3,6,1,3,"minecraft:obsidian"); b.Set(6,3,3,"minecraft:crying_obsidian");
+            b.Set(4,1,4,"minecraft:gold_block"); b.Chest(7,1,4,"north","chests/ruined_portal");
+            place(b,x-4,ground(x,z)-1,z-3);
+        } else if (name == "ancient_city") {
+            Builder b("perlite:ancient_city",29,10,29);
+            b.Fill(0,0,0,28,0,28,"minecraft:deepslate_bricks");
+            b.Fill(12,1,12,16,1,16,"minecraft:reinforced_deepslate");
+            for(int a=2;a<28;a+=8)for(int q=2;q<28;q+=8){b.Fill(a,1,q,a+1,6,q+1,"minecraft:deepslate_tiles");b.Set(a,1,q+2,"minecraft:sculk");}
+            b.Chest(3,1,3,"south","chests/ancient_city"); b.Chest(25,1,25,"north","chests/ancient_city");
+            place(b,x-14,-45,z-14);
+        } else if (name == "trail_ruins") {
+            Builder b("perlite:trail_ruins",9,11,9); b.Hollow(0,0,0,8,9,8,"minecraft:terracotta");
+            b.Fill(2,0,2,6,1,6,"minecraft:gravel");
+            for(int i=0;i<5;++i)b.Set(2+r.NextInt(5),1,2+r.NextInt(5),"minecraft:suspicious_gravel");
+            place(b,x-4,ground(x,z)-9,z-4);
+        } else if (name == "nether_fossil") {
+            Builder b("perlite:nether_fossil",11,6,7);
+            b.Fill(1,1,3,9,1,3,"minecraft:bone_block[axis=x]");
+            for(int a=1;a<10;a+=2){b.Fill(a,1,1,a,1,5,"minecraft:bone_block[axis=z]");b.Fill(a,1,1,a,4,1,"minecraft:bone_block[axis=y]");b.Fill(a,1,5,a,4,5,"minecraft:bone_block[axis=y]");}
+            place(b,x-5,ground(x,z),z-3);
+        }
+        return !out.pieces.empty();
+    }
+
     bool BuildDesertPyramid(WorldRandom& r, const WorldProbe& probe, int chunkX, int chunkZ, Start& start) {
         const int x = chunkX * 16, z = chunkZ * 16;
         const int ground = probe.surface(x + 10, z + 10);

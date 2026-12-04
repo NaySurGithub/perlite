@@ -68,6 +68,7 @@ namespace perlite {
         // A name that stands for another block or item (content mods' blocks and items, simulated as
         // their base). Thread-safe to read once registered before use.
         void Alias(const std::string& name, const std::string& target);
+        void ClearContentAliases() { aliases.clear(); }
         void Unalias(const std::string& name);
         std::string Unaliased(const std::string& name) const;
         size_t StateCount() const { return states.size(); }

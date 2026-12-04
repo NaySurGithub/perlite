@@ -71,6 +71,6 @@ namespace perlite::bedrock {
         std::unique_ptr<Caches> caches;
     };
 
-    // The pack folder the generator reads: $PERLITE_VANILLA_PACK, else the installed vanilla behavior pack.
+    // Only an explicitly supplied offline reference fixture; production uses native rules.
     std::string PackFolder(const ServerConfig& config);
 }

@@ -1,6 +1,5 @@
 #pragma once
-// The vanilla behavior-pack documents the generator reads (biomes, features, feature rules), loaded from the
-// pack folder Perlite installs at run time. Nothing here is compiled in.
+// Native biome, feature and spawn definitions; optional fixture parser for reference testing.
 
 #include "common/Json.hpp"
 
@@ -14,6 +13,7 @@ namespace perlite::bedrock {
     public:
         // Loads <folder>/biomes/*.biome.json, features/*.json and feature_rules/*.json. Returns null when the folder
         // has no biome documents.
+        static std::shared_ptr<const Pack> Builtin();
         static std::shared_ptr<const Pack> Load(const std::string& folder, std::string& error);
 
         // The "components" object of a biome document by its pack name, or null.

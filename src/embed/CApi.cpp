@@ -87,14 +87,23 @@ PERLITE_API perlite_server* perlite_create(const perlite_options* options) {
                     config.terrainBackend = over["terrain_backend"].text;
                 if (const int64_t gm = over["gamemode"].Int(-1); gm == 0 || gm == 1 || gm == 2 || gm == 6)
                     config.gameMode = static_cast<int>(gm);
+                // Never accept host plugin paths from a public network server.
+                if (config.loopbackOnly && over["host_plugins"].IsArray()) {
+                    config.hostPluginsProvided = true;
+                    for (const auto& item : over["host_plugins"].items) {
+                        if (!item["id"].IsString() || !item["path"].IsString() || !item["manifest"].IsString()) continue;
+                        const auto permissions = item["permissions"].Int(-1);
+                        if (permissions < 0 || permissions > 0xffffffffLL) continue;
+                        config.hostPlugins.push_back({item["id"].text, item["path"].text, item["manifest"].text,
+                                                      static_cast<uint32_t>(permissions)});
+                    }
+                }
                 if (over["plugin_dir"].IsString())
                     config.pluginDir = over["plugin_dir"].text;
                 if (over["generator"].IsString())
                     config.generator = over["generator"].text;
                 if (over["block_data_dir"].IsString())
                     config.blockDataDir = over["block_data_dir"].text;
-                if (over["vanilla_pack_dir"].IsString())
-                    config.vanillaPackDir = over["vanilla_pack_dir"].text;
                 if (over["max_threads"].Int(0) > 0)
                     config.maxThreads =
                         static_cast<decltype(config.maxThreads)>(std::clamp<int64_t>(over["max_threads"].Int(), 1, 256));

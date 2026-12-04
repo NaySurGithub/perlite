@@ -51,6 +51,7 @@ namespace perlite {
         const MobType* TypeOf(const MobDef* def) const;
         const MobBehavior& BehaviorOf(const MobDef* def) const;
         const std::deque<MobType>& All() const { return types; }
+        void ClearContent();
         // Updates every registered mob from the vanilla behavior pack. Returns how many matched.
         size_t ApplyVanilla(const VanillaEntities& vanilla);
         MobBody BodyOf(const Mob& mob) const;
@@ -58,6 +59,7 @@ namespace perlite {
     private:
         MobRegistry();
         std::deque<MobType> types;
+        size_t vanillaCount = 0;
         std::unordered_map<std::string, size_t> byId;
         std::unordered_map<std::string, std::string> aliases;
     };

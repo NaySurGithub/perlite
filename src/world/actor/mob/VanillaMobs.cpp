@@ -29,6 +29,7 @@ namespace perlite::mobs {
     void RegisterEvocationIllager(MobRegistry& registry);
     void RegisterFox(MobRegistry& registry);
     void RegisterFrog(MobRegistry& registry);
+    void RegisterFish(MobRegistry& registry);
     void RegisterGhast(MobRegistry& registry);
     void RegisterGlowSquid(MobRegistry& registry);
     void RegisterGoat(MobRegistry& registry);
@@ -121,6 +122,7 @@ namespace perlite {
         mobs::RegisterEvocationIllager(registry);
         mobs::RegisterFox(registry);
         mobs::RegisterFrog(registry);
+        mobs::RegisterFish(registry);
         mobs::RegisterGhast(registry);
         mobs::RegisterGlowSquid(registry);
         mobs::RegisterGoat(registry);

@@ -15,6 +15,14 @@ namespace perlite {
         Alias("minecraft:zombified_piglin", "minecraft:zombie_pigman");
         Alias("minecraft:evoker", "minecraft:evocation_illager");
         Alias("minecraft:tropical_fish", "minecraft:tropicalfish");
+        vanillaCount = types.size();
+    }
+
+    void MobRegistry::ClearContent() {
+        while (types.size() > vanillaCount) {
+            byId.erase(types.back().def.id);
+            types.pop_back();
+        }
     }
 
     const MobType& MobRegistry::Add(const MobDef& def, MobCategory category,

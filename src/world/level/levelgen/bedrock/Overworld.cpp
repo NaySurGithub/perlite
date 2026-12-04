@@ -1,6 +1,5 @@
 #include "world/level/levelgen/bedrock/Overworld.hpp"
 
-#include "server/VanillaPack.hpp"
 #include "common/Log.hpp"
 #include "world/level/levelgen/bedrock/Spawn.hpp"
 #include "world/level/levelgen/vanilla/BiomeData.hpp"
@@ -15,8 +14,7 @@ namespace perlite::bedrock {
     std::string PackFolder(const ServerConfig& config) {
         if (config.vanillaPackResolved)
             return config.resolvedVanillaPack;
-        return vanillapack::Ensure(config.vanillaPackDir.empty() ? config.dataDir : config.vanillaPackDir,
-                                   config.downloadVanillaPack || config.downloadStructures);
+        return {};
     }
 
     struct OverworldBackend::Caches {
@@ -36,11 +34,8 @@ namespace perlite::bedrock {
 
     std::unique_ptr<OverworldBackend> OverworldBackend::Create(const ServerConfig& config, std::string& error) {
         const std::string folder = PackFolder(config);
-        if (folder.empty()) {
-            error = "the Bedrock generator needs the vanilla behavior pack, and it could not be installed";
-            return nullptr;
-        }
-        auto pack = Pack::Load(folder, error);
+        // Explicit reference fixtures can still exercise the pack parser; normal worlds use native rules.
+        auto pack = folder.empty() ? Pack::Builtin() : Pack::Load(folder, error);
         if (!pack)
             return nullptr;
         std::unique_ptr<OverworldBackend> b(new OverworldBackend());

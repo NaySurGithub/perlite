@@ -6,9 +6,8 @@
 
 namespace perlite {
 
-    // Mob data read from the vanilla behavior pack (the entities folder of Mojang's vanilla
-    // behavior pack, downloaded at runtime). It is the reference for sizes, scale, health and speed, so a mob's
-    // hitbox and the way the client draws it match the game.
+    // Native mob metadata. The external-file parser is retained for offline comparison tools;
+    // normal server startup uses independently authored built-in values.
     struct VanillaSize {
         int variant = 0;    // the "minecraft:variant" the client draws the size from (slimes: 1, 2, 4)
         float width = 0, height = 0;
@@ -65,6 +64,7 @@ namespace perlite {
 
         // Reads every entity file under <dir>/entities. Returns how many were read.
         size_t Load(const std::string& behaviorPackDir);
+        size_t LoadBuiltin();
 
         const VanillaEntity* Get(const std::string& identifier) const;
         size_t Count() const { return entities.size(); }

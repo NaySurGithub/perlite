@@ -98,7 +98,7 @@ namespace perlite {
             killer = nullptr;
         server.HookEntityDeath(m, killer);
         // Slimes and magma cubes split into 2 to 4 of the next size down.
-        if (const MobType* type = MobRegistry::Instance().TypeOf(m.def); type && m.size > 0) {
+        if (const MobType* type = MobRegistry::Instance().TypeOf(m.def); type && m.size > 0 && static_cast<size_t>(m.size) < type->sizes.size()) {
             const int smaller = m.size - 1;
             const int count = 2 + static_cast<int>(rng() % 3);
             const MobDef* def = m.def;

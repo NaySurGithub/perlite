@@ -34,9 +34,10 @@ namespace perlite::structure {
             candidates.push_back(fs::path(configured) / "structures");
             candidates.push_back(fs::path(configured));
         } else {
-            candidates.push_back(fs::path("behavior_packs") / "vanilla" / "structures");
-            candidates.push_back(fs::path(dataDir) / "behavior_packs" / "vanilla" / "structures");
+            // Never discover a Mojang installation or a previous cached pack.
+            return nullptr;
         }
+        (void)dataDir;
         std::error_code ec;
         for (const fs::path& p : candidates)
             if (fs::is_directory(p / "village", ec) || fs::is_directory(p / "bastion", ec) || fs::is_directory(p / "igloo", ec))

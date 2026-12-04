@@ -293,22 +293,11 @@ namespace perlite {
             {"perlite-world-storage", "leveldb",
              "leveldb saves the world in worlds/<level-name>; none keeps it in memory only."},
             {"perlite-autosave-seconds", "300", "Seconds between automatic saves. 0 saves only on stop and /save."},
-            {"perlite-download-vanilla-pack", "true",
-             "Download the latest Bedrock Dedicated Server from minecraft.net on first start and keep only its vanilla "
-             "behavior packs (mobs, block shapes, recipes, structures, loot); the Minecraft EULA applies: "
-             "https://www.minecraft.net/eula."},
             {"perlite-generator", "bedrock", "Terrain for new chunks: bedrock or flat (legacy vanilla maps to bedrock)."},
             {"perlite-flat-layers", "minecraft:bedrock*1,minecraft:dirt*2,minecraft:grass_block*1",
              "Layers of a flat world, bottom up: block*count separated by commas."},
             {"perlite-plugin-dir", "", "Folder with plugins. Empty uses plugins/ in the data folder."},
             {"perlite-block-data-dir", "", "Folder with block data. Empty uses the data folder beside the program."},
-            {"perlite-download-structures", "true",
-             "Also download the vanilla behavior pack (see perlite-download-vanilla-pack) for its structure templates and "
-             "loot tables; either setting turns the one download on."},
-            {"perlite-structure-pack", "",
-             "A Bedrock vanilla behavior pack (from your own Bedrock Dedicated Server or game install) whose structures "
-             "folder holds the village, outpost, bastion and other templates. Empty looks for behavior_packs/vanilla "
-             "beside the server, then for the downloaded copy. Without it only structures built in code generate."},
             {"perlite-ice-servers", "", "STUN/TURN servers for NetherNet, comma separated. Usually left empty."},
             {"perlite-ice-bind-address", "", "Address NetherNet gameplay traffic is bound to. Empty uses all."},
             {"perlite-auth-root-keys", "", "Extra trusted Xbox Live root keys, comma separated. Usually left empty."},
@@ -560,7 +549,7 @@ namespace perlite {
         if (key == "perlite-autosave-seconds")
             return number(autosaveSeconds, 0, 86400);
         if (key == "perlite-download-vanilla-pack")
-            return boolean(downloadVanillaPack);
+            return true; // retired; no BDS downloads
         if (key == "chat-restriction") {
             if (lower == "none")
                 chatRestriction = "None";
@@ -587,7 +576,7 @@ namespace perlite {
             return true;
         }
         if (key == "perlite-download-structures") {
-            downloadStructures = lower == "true";
+            downloadStructures = false;
             return true;
         }
         if (key == "perlite-structure-pack") {
@@ -690,7 +679,6 @@ namespace perlite {
         c.randomSeed = true;
         c.udpPortsSet = true;
         c.udpPortBegin = c.udpPortEnd = c.port;
-        c.downloadStructures = true;
         return c;
     }
 
