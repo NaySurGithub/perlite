@@ -86,6 +86,7 @@ set(PERLITE_SOURCES
     src/server/Config.cpp
     src/server/Server.cpp
     src/server/Placement.cpp
+    src/server/Rails.cpp
     src/server/Support.cpp
     src/server/Fire.cpp
     src/server/Fluids.cpp

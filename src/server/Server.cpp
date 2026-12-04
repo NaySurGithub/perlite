@@ -1,5 +1,6 @@
 #include "world/container/ContainerKind.hpp"
 #include "server/Server.hpp"
+#include "server/JoinTerrain.hpp"
 #include "network/session/GameplayRules.hpp"
 #include "world/actor/projectile/WeatherRules.hpp"
 #include "world/level/end/DragonFight.hpp"
@@ -161,8 +162,10 @@ namespace perlite {
             // Mob sizes, scale, health and speed, the block shapes, recipes, structures and loot
             // come from Mojang's vanilla behavior pack, kept from the Bedrock Dedicated Server
             // download on first start (it is not shipped with Perlite).
+            const auto refresh = config.loopbackOnly ? vanillapack::Refresh::UseCached
+                                                      : vanillapack::Refresh::CheckLatest;
             const std::string pack = vanillapack::Ensure(config.vanillaPackDir.empty() ? config.dataDir : config.vanillaPackDir,
-                                                         config.downloadVanillaPack || config.downloadStructures);
+                                                         config.downloadVanillaPack || config.downloadStructures, refresh);
             config.resolvedVanillaPack = pack;
             config.vanillaPackResolved = true;
             {
@@ -319,8 +322,11 @@ namespace perlite {
     void Server::PrepareSpawnArea() {
         constexpr int kRadius = 4; // 9 x 9 chunks, the area kept loaded around spawn
         constexpr auto kLimit = std::chrono::seconds(60);
-        if (config.loopbackOnly)
+        if (config.loopbackOnly) {
+            if (spawnSettlePending)
+                PreloadJoinTerrain(World(kOverworld), spawnX, spawnZ);
             return;
+        }
         LogInfo("Preparing start region for dimension minecraft:overworld");
         ChunkManager& world = World(kOverworld);
         const ChunkPos centre{spawnX >> 4, spawnZ >> 4};
@@ -1290,7 +1296,7 @@ namespace perlite {
         return true;
     }
 
-    void Server::ApplyBlock(int dimension, int x, int y, int z, uint16_t block) {
+    void Server::ApplyBlock(int dimension, int x, int y, int z, uint16_t block, bool placed) {
         const bool listens = plugins->AnyoneListens(abi::Event::BlockChanged);
         ChunkManager& world = World(dimension);
         const uint16_t old = world.GetBlock(x, y, z);
@@ -1344,6 +1350,7 @@ namespace perlite {
         FluidNeighbourChanged(dimension, x, y, z);
         QueueSupportChecks(dimension, x, y, z);
         RefreshConnectionsAround(dimension, x, y, z);
+        RefreshRails(dimension, x, y, z, old, block, placed);
         redstone.NotifyChanged({dimension, x, y, z}, old, block, RedstoneWorld());
         if (listens)
             plugins->Dispatch<abi::Event::BlockChanged>(

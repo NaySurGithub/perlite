@@ -2,7 +2,9 @@
 // pack (which is downloaded at runtime, never shipped). The checks against the real pack run only
 // when PERLITE_VANILLA_PACK points at a downloaded copy.
 #include "test_util.hpp"
+#include <array>
 #include <filesystem>
+#include <string_view>
 
 #include "common/FileIo.hpp"
 #include "server/Config.hpp"
@@ -328,6 +330,36 @@ static void TestWaterlogging() {
     CHECK(disk.size() > 3 && disk[1] == 2);
 }
 
+static void TestLegacyItemStackSizes() {
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / "perlite_legacy_item_stack_sizes";
+    CHECK(file::Write(dir / "items.json", R"([
+        ["minecraft:cake", 1, 2, 0],
+        ["minecraft:armor_stand", 2, 2, 0, 0],
+        ["minecraft:bucket", 3, 2, 0],
+        ["minecraft:potion", 4, 2, 0],
+        ["minecraft:straw_bed", 5, 2, 0],
+        ["minecraft:ender_pearl", 6, 2, 0, 32],
+        ["test:unlisted_item", 7, 2, 0]
+    ])"));
+    const std::string_view emptyBlobs("\0\0\0\0", 4);
+    CHECK(file::Write(dir / "item_components.bin", emptyBlobs));
+    CHECK(file::Write(dir / "block_properties.bin", emptyBlobs));
+
+    BedrockData files;
+    std::string error;
+    CHECK(files.Load(dir, error));
+    const std::array expected{64, 64, 16, 1, 16, 32, 0};
+    CHECK(files.Items().size() == expected.size());
+    if (files.Items().size() == expected.size()) {
+        for (size_t i = 0; i < expected.size(); ++i) {
+            CHECK(files.Items()[i].networkId == static_cast<int>(i + 1));
+            CHECK(files.Items()[i].maxStack == expected[i]);
+        }
+    }
+    fs::remove_all(dir);
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: server_data_test <source dir>\n");
@@ -340,6 +372,7 @@ int main(int argc, char** argv) {
     TestChunkQueueOrder();
     TestVoxelShapes();
     TestWaterlogging();
+    TestLegacyItemStackSizes();
     // The item list compiled into Perlite matches the data/bedrock copy it was made from, so a server
     // without that folder (the one embedded in Perlin) still lets Bedrock clients join.
     {
@@ -431,6 +464,19 @@ int main(int argc, char** argv) {
         CHECK(perlite::vanillapack::HasStructures(target));
         std::filesystem::remove_all(target);
         std::filesystem::remove(zipPath);
+    }
+
+    if (!std::getenv("PERLITE_VANILLA_PACK")) {
+        const auto cache = std::filesystem::temp_directory_path() / "perlite_cached_pack_test";
+        const auto folder = cache / "vanilla_behavior_pack";
+        std::filesystem::create_directories(folder / "entities");
+        std::filesystem::create_directories(folder / "shapes");
+        // An arbitrary old source version in the current layout must stay in use for local worlds.
+        std::ofstream(folder / ".source", std::ios::binary) << "bds-pack 5 1.26.60.1\n";
+        CHECK(perlite::vanillapack::Ensure(cache.string(), true, perlite::vanillapack::Refresh::UseCached) == folder.string());
+        std::string marker;
+        CHECK(perlite::file::Read((folder / ".source").string(), marker) && marker == "bds-pack 5 1.26.60.1\n");
+        std::filesystem::remove_all(cache);
     }
 
     // A real server download, when one is given: the kept pack must have what the server reads.

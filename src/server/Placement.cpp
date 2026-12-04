@@ -397,6 +397,7 @@ namespace perlite {
         if (bareItem == "nether_wart" && BlockRegistry::Instance().Name(world.GetBlock(tx, ty - 1, tz)) != "minecraft:soul_sand") return reject();
         int extraFace = -1;
         block = PlacementState(by, block, face, clickY, extraFace);
+        block = RailPlacementState(dim, tx, ty, tz, block);
         if (block == BlockRegistry::kAir || !BlockCatalog::Instance().KnownHash(BlockRegistry::Instance().Hash(block))) return reject();
 
         if (intersectsPlayer(block, tx, ty, tz)) return reject();
@@ -443,7 +444,7 @@ namespace perlite {
             return reject();
 
         // Water stays around a block that can hold it; anything else replaces the water.
-        ApplyBlock(dim, tx, ty, tz, block);
+        ApplyBlock(dim, tx, ty, tz, block, true);
         if (ContainerKindOf(BlockRegistry::Instance().Name(block)) == container::Shulker) PlaceShulker(dim,tx,ty,tz,held,face);
         if (keepWater)
             SetLiquidAt(dim, tx, ty, tz, waterlog::Water());

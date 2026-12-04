@@ -1,6 +1,7 @@
 #include "network/session/SessionInternal.hpp"
 #include "world/level/block/VoxelShapes.hpp"
 #include "server/ServerData.hpp"
+#include "server/JoinTerrain.hpp"
 #include "server/vanilla/BedrockData.hpp"
 
 namespace perlite {
@@ -170,6 +171,8 @@ namespace perlite {
 
     void Session::CompleteLogin() {
         server.LoadPlayer(*this);
+        if (server.Config().loopbackOnly && connection->Local())
+            PreloadJoinTerrain(server.World(dimension), posX, posZ);
         proto::PlayStatusPacket ok;
         ok.status = proto::PlayStatusPacketStatus::LoginSuccess;
         Send(ok);

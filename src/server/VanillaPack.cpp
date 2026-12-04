@@ -324,7 +324,7 @@ namespace perlite::vanillapack {
         return true;
     }
 
-    std::string Ensure(const std::string& dataDir, bool download) {
+    std::string Ensure(const std::string& dataDir, bool download, Refresh refresh) {
         std::error_code ec;
         if (const char* env = std::getenv("PERLITE_VANILLA_PACK"); env && *env) {
             if (Complete(env))
@@ -335,7 +335,9 @@ namespace perlite::vanillapack {
         const fs::path dir = base / "vanilla_behavior_pack";
         const bool have = Complete(dir);
         const std::string marker = have ? Marker(dir) : std::string();
-        const bool fromServer = marker.starts_with(kLayout);
+        const bool fromServer = marker.starts_with(std::string(kLayout) + " ");
+        if (fromServer && refresh == Refresh::UseCached)
+            return dir.string();
         if (const char* offline = std::getenv("PERLITE_OFFLINE"); offline && *offline && *offline != '0')
             download = false;
         if (!download) {
