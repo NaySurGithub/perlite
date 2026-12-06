@@ -76,20 +76,7 @@ namespace perlite {
         p.metadata = MobMetadata(mob);
         HookTarget(p.metadata,mob);
         Send(p);
-        if (mob.held != 0) {
-            proto::MobEquipmentPacket hand;
-            hand.runtimeEntityId = mob.id;
-            ItemStack stack;
-            stack.networkId = mob.held;
-            stack.count = 1;
-            hand.item = ToWire(stack);
-            hand.item.hasStackId = false;
-            hand.item.stackId.reset();
-            hand.slot = 0;
-            hand.selectedSlot = 0;
-            hand.windowId = proto::WindowID::Inventory;
-            Send(hand);
-        }
+        if(mob.held) MobHeldItem(mob);
     }
 
     Session::Encoded Session::EncodeMoveMob(const Mob& mob) {
@@ -130,6 +117,13 @@ namespace perlite {
         Send(p);
     }
 
+    void Session::MobHeldItem(const Mob& mob) {
+        proto::MobEquipmentPacket hand;hand.runtimeEntityId=mob.id;
+        ItemStack stack;stack.networkId=mob.held;stack.count=mob.held?1:0;
+        hand.item=ToWire(stack);hand.item.hasStackId=false;hand.item.stackId.reset();
+        hand.slot=0;hand.selectedSlot=0;hand.windowId=proto::WindowID::Inventory;Send(hand);
+    }
+
     void Session::MobData(const Mob& mob) {
         proto::SetEntityDataPacket p;
         p.runtimeEntityId = mob.id;
@@ -137,14 +131,16 @@ namespace perlite {
         HookTarget(p.metadata,mob);
         p.tick = server.TickCount();
         Send(p);
-        if(mob.kind==actorkind::Mob&&!mob.projectile&&!mob.tameOwner.empty()) {
-            proto::UpdateAttributesPacket health;
-            health.runtimeEntityId=mob.id;health.tick=server.TickCount();
-            proto::PlayerAttributesEntry hp;
-            hp.name="minecraft:health";hp.max=hp.defaultMax=hp.default_=mob.maxHealth>0?mob.maxHealth:mob.def->health;
-            hp.current=std::clamp(mob.health,0.0f,hp.max);
-            health.attributes.push_back(hp);Send(health);
-        }
+        if(mob.kind==actorkind::Mob&&!mob.projectile&&!mob.tameOwner.empty()) MobHealth(mob);
+    }
+
+    void Session::MobHealth(const Mob& mob) {
+        proto::UpdateAttributesPacket health;
+        health.runtimeEntityId=mob.id;health.tick=server.TickCount();
+        proto::PlayerAttributesEntry hp;
+        hp.name="minecraft:health";hp.max=hp.defaultMax=hp.default_=mob.maxHealth>0?mob.maxHealth:mob.def->health;
+        hp.current=std::clamp(mob.health,0.0f,hp.max);
+        health.attributes.push_back(hp);Send(health);
     }
 
     void Session::MobMotion(const Mob& mob) {

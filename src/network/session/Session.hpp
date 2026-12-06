@@ -111,6 +111,8 @@ namespace perlite {
         }
         void MoveMob(const Mob& mob);
         void MobData(const Mob& mob);
+        void MobHeldItem(const Mob& mob);
+        void MobHealth(const Mob& mob);
         void MobMotion(const Mob& mob);
         void MobEvent(uint64_t id, int event, int data);
         // The boss bar of an entity: type 0 show, 2 hide, 4 health (progress 0..1).
@@ -119,6 +121,7 @@ namespace perlite {
         void SendEnchantOffers();
         // A message to this player's client mods on a mod channel (rides on a script message).
         void SendModChannel(const std::string& channel, const std::string& body);
+        uint32_t contentClientRevision = 0;
         bool contentClient = false; // a client mod for content said hello
         void CritAnimation(uint64_t id);
         enum class DamageCause : uint8_t {

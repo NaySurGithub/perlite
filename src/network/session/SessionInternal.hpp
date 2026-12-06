@@ -329,7 +329,7 @@ namespace perlite {
                 color.value.template emplace<4>().template emplace<1>(static_cast<int8_t>(mob.color));
                 out.push_back(color);
             }
-            if (!mob.customName.empty()) {
+            if (mob.kind == actorkind::Mob || !mob.customName.empty()) {
                 proto::MetadataDictionaryEntry name;
                 name.key=proto::MetadataDictionaryEntryKey::Nametag;
                 name.type=proto::MetadataDictionaryEntryType::String;

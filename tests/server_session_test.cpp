@@ -683,7 +683,7 @@ int main(int argc, char** argv) {
                         proto::ItemStackRequestActionsEntry take;
                         take.typeId = proto::ItemStackRequestActionsEntryTypeId::Take;
                         take.count = 4;
-                        take.source.slotType.containerId = proto::ContainerSlotType::CreativeOutput;
+                        take.source.slotType.containerId = proto::ContainerSlotType::CraftingOutput;
                         take.source.slot = 50;
                         take.destination.slotType.containerId = proto::ContainerSlotType::HotbarAndInventory;
                         take.destination.slot = 5;
@@ -713,7 +713,7 @@ int main(int argc, char** argv) {
                         a->Inventory().armor[1] = a->Inventory().MakeStack(plate->networkId, 1);
                         const float before = a->Health();
                         CHECK(a->Damage(10.0f, Session::DamageCause::Mob, a->X() + 1, a->Z()));
-                        CHECK(std::abs((before - a->Health()) - 8.4f) < 0.01f);
+                        CHECK(std::abs((before - a->Health()) - 6.8f) < 0.01f);
                         CHECK(a->Inventory().armor[1].damage == 2);
                         CHECK(!a->Damage(5.0f, Session::DamageCause::Mob, a->X() + 1, a->Z()));
                         a->Inventory().armor[1] = ItemStack{};

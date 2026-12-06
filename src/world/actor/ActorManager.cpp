@@ -129,16 +129,27 @@ namespace perlite {
         return f;
     }
 
-    Mob* ActorManager::Spawn(const std::string& identifier, double x, double y, double z, bool persistent) {
+    Mob* ActorManager::Spawn(const std::string& identifier, double x, double y, double z, bool persistent,
+                             const SpawnAppearance* appearance) {
         Mob m;
         if (identifier == "minecraft:arrow" || identifier == "arrow")
             return SpawnProjectile(projectile::Arrow, x, y, z, 0, 0, 0, 0, false);
         m.def = FindMob(identifier.c_str());
         if (!m.def)
             return nullptr;
-        if (!m.projectile && server.HookEntitySpawn(m.def->id, nextId, x, y, z, !persistent))
-            return nullptr;
+        // A spawn callback may alter existing actors but may not recursively invoke a mob spawn hook.
+        static thread_local bool inSpawnHook = false;
+        if (inSpawnHook) return nullptr;
         m.id = nextId++;
+        struct HookGuard {
+            bool& flag;
+            explicit HookGuard(bool& f) : flag(f) { flag = true; }
+            ~HookGuard() { flag = false; }
+        };
+        {
+            HookGuard guard(inSpawnHook);
+            if (!m.projectile && server.HookEntitySpawn(m.def->id, m.id, x, y, z, !appearance && !persistent)) return nullptr;
+        }
         m.x = x;
         m.y = y;
         m.z = z;
@@ -196,6 +207,12 @@ namespace perlite {
         }
         InitAnimal(m);
         m.yaw = m.headYaw = static_cast<float>(rng() % 360);
+        if (appearance) {
+            m.yaw = m.headYaw = appearance->yaw;
+            m.pitch = appearance->pitch;
+            m.baby = appearance->baby;
+            m.customName = appearance->name;
+        }
         Mob& added = Add(m);
         for (Session* s : server.PlayersIn(dimension))
             s->ShowMob(added);

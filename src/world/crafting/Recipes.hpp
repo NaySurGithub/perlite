@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <set>
 
 namespace perlite {
 
@@ -53,12 +54,19 @@ namespace perlite {
         const SmeltRecipe* Smelt(const std::string& item, int station, int metadata = 0) const;
         const std::vector<CraftRecipe>& Crafting() const { return crafting; }
         const std::vector<uint8_t>& CraftingDataBody() const { return body; }
+        uint32_t RegisterPluginRecipe(const void* owner,CraftRecipe recipe);
+        bool RemovePluginRecipe(const void* owner,const std::string& identifier);
+        void ClearPluginRecipes(const void* owner);
         static bool Matches(const std::string& ingredient, const std::string& item);
         static bool Matches(const RecipeIngredient& ingredient, const std::string& item, int metadata);
         static int FuelTicks(const std::string& item);
 
     private:
         bool loaded = false;
+        const void* pluginOwner=nullptr;
+        std::set<std::string> pluginRecipeIds;
+        uint32_t nextRecipeId=1;
+        void RebuildBody();
         std::string packDir;
         void LoadPackRecipes();
         std::vector<CraftRecipe> crafting;

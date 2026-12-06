@@ -49,6 +49,10 @@ namespace perlite {
         int goalTicks = 0;
         double goalX = 0, goalY = 0, goalZ = 0;
         bool hasGoal = false;
+        int apiNavigationTicks=0;
+        double apiGoalX=0, apiGoalY=0, apiGoalZ=0;
+        float apiNavigationSpeed=1;
+        bool apiAiEnabled = true; // live plugin override, not persisted
         std::vector<navigation::Node> groundPath;
         size_t pathIndex=0;
         navigation::Node pathTarget{};
@@ -134,7 +138,9 @@ namespace perlite {
         int Dimension() const { return dimension; }
 
         void Tick();
-        Mob* Spawn(const std::string& identifier, double x, double y, double z, bool persistent = true);
+        struct SpawnAppearance { float yaw=0, pitch=0; bool baby=false; std::string name; };
+        Mob* Spawn(const std::string& identifier, double x, double y, double z, bool persistent = true,
+                   const SpawnAppearance* appearance = nullptr);
         Mob* SpawnFallingBlock(double x, double y, double z, uint16_t block);
         Mob* SpawnPrimedTnt(double x, double y, double z, int fuse);
         // A projectile flying from (x, y, z) at the given velocity (blocks per tick). The owner is the
@@ -160,6 +166,7 @@ namespace perlite {
         bool Remove(uint64_t id);
         bool Damage(uint64_t id, float amount);
         void Moved(Mob& m);
+        void RefreshMetadata(Mob& m) { NotifyAnimal(m); }
         int KillAll(const std::string& identifier);
         void Show(Session& to) const;
         void Hide(Session& to) const;

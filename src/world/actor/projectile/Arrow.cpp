@@ -85,6 +85,10 @@ namespace perlite {
             m.carriedItem=std::make_shared<ItemStack>(*ammunition);
             m.carriedItem->count=1; m.carriedItem->stackId=0;
         }
+        if (type == projectile::Trident && ammunition) {
+            m.carriedItem = std::make_shared<ItemStack>(*ammunition);
+            m.carriedItem->count = 1; m.carriedItem->stackId = 0;
+        }
         m.kind = actorkind::Projectile;
         m.projectile = true;
         m.shot = static_cast<uint8_t>(type);

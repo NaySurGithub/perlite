@@ -18,6 +18,70 @@ namespace perlite {
         const bool flying = (d.flags & mobflag::Fly) != 0;
         const bool swimmer = (d.flags & mobflag::Aquatic) != 0;
         double speed = d.speed * (m.baby ? 1.5 : 1.0);
+        if(!m.apiAiEnabled) {
+            // Disable decisions, not environmental simulation or knockback/physics.
+            m.hasGoal=false;m.target=0;m.angry=false;m.fuse=-1;
+            if(server.Config().difficulty==0&&hostile&&!m.persistent){m.health=0;return;}
+            if(d.flags&mobflag::Burns){const bool sky=SurfaceY(int(std::floor(m.x)),int(std::floor(m.z)))<=m.y+d.height;
+                m.burning=Day()&&sky&&!m.inWater&&!server.Raining()&&!m.baby;
+                if(m.burning&&++m.burnTicks%20==0)Hurt(m,1.f,m.x,m.z,nullptr);}
+            return;
+        }
+        auto steer = [&](Session* target) {
+        if (m.hasGoal) {
+            double gx=m.goalX,gy=target?target->Y()-1.62:m.goalY,gz=m.goalZ;
+            if(!flying&&!swimmer&&!m.inWater)Navigate(m,gx,gy,gz);
+            const double dx = gx - m.x, dz = gz - m.z;
+            const double dist = std::sqrt(dx * dx + dz * dz);
+            if (dist < 0.5 && !target && m.groundPath.empty() &&
+                (!m.apiNavigationTicks || !(flying || (swimmer && m.inWater)) || std::abs(gy-m.y)<0.5)) {
+                m.hasGoal = false;
+            } else {
+                const double step = speed * (m.onGround || flying || m.inWater ? 0.45 : 0.08);
+                m.vx += dx / std::max(dist, 0.01) * step * 0.35;
+                m.vz += dz / std::max(dist, 0.01) * step * 0.35;
+                const double hv = std::sqrt(m.vx * m.vx + m.vz * m.vz);
+                if (hv > step && hv > 0) {
+                    m.vx *= step / hv;
+                    m.vz *= step / hv;
+                }
+                if(!flying&&!swimmer&&m.onGround&&gy>m.y+0.4)m.vy=0.42;
+                if (flying || (swimmer && m.inWater))
+                    m.vy += std::clamp((m.goalY - m.y) * 0.02, -0.05, 0.05);
+                const float want = static_cast<float>(std::atan2(-dx, dz) * 180.0 / kPi);
+                float diff = std::fmod(want - m.yaw + 540.0f, 360.0f) - 180.0f;
+                m.yaw += std::clamp(diff, -30.0f, 30.0f);
+                if (!target)
+                    m.headYaw = m.yaw;
+                if (!flying && !m.inWater && m.onGround && !target) {
+                    const int ax = static_cast<int>(std::floor(m.x + dx / std::max(dist, 0.01)));
+                    const int az = static_cast<int>(std::floor(m.z + dz / std::max(dist, 0.01)));
+                    const int by = static_cast<int>(std::floor(m.y));
+                    if (!Solid(ax + 0.5, by - 0.5, az + 0.5) && !Solid(ax + 0.5, by - 1.5, az + 0.5) &&
+                        !Solid(ax + 0.5, by - 2.5, az + 0.5))
+                        m.hasGoal = false, m.vx = 0, m.vz = 0;
+                    const uint16_t ahead = World().GetBlock(ax, by, az);
+                    const uint16_t below = World().GetBlock(ax, by - 1, az);
+                    if (BlockRegistry::Instance().Name(ahead).contains("lava") ||
+                        BlockRegistry::Instance().Name(below).contains("lava"))
+                        m.hasGoal = false, m.vx = 0, m.vz = 0;
+                }
+            }
+        } else {m.groundPath.clear();m.pathIndex=0;}
+        };
+        if(m.apiNavigationTicks>0){
+            if(server.Config().difficulty==0&&hostile&&!m.persistent){m.health=0;return;}
+            if(d.flags&mobflag::Burns){const bool sky=SurfaceY(int(std::floor(m.x)),int(std::floor(m.z)))<=m.y+d.height;
+                m.burning=Day()&&sky&&!m.inWater&&!server.Raining()&&!m.baby;
+                if(m.burning&&++m.burnTicks%20==0)Hurt(m,1.f,m.x,m.z,nullptr);}
+            m.target=0;m.angry=false;m.fuse=-1;
+            m.goalX=m.apiGoalX;m.goalY=m.apiGoalY;m.goalZ=m.apiGoalZ;m.hasGoal=true;
+            speed*=m.apiNavigationSpeed;steer(nullptr);
+            --m.apiNavigationTicks;
+            if(!m.hasGoal && std::hypot(m.x-m.apiGoalX,m.z-m.apiGoalZ)<0.5 && std::abs(m.y-m.apiGoalY)<1.0)m.apiNavigationTicks=0;
+            if(!m.apiNavigationTicks){m.hasGoal=false;m.groundPath.clear();m.pathIndex=0;}
+            return;
+        }
         Session* target = nullptr;
         if (m.target && !m.tameOwner.empty() && m.target == m.owner) {m.target=0;m.angry=false;}
         if (m.target) {
@@ -173,45 +237,7 @@ namespace perlite {
                 Hurt(m, 1.0f, m.x, m.z, nullptr);
             return;
         }
-        if (m.hasGoal) {
-            double gx=m.goalX,gy=target?target->Y()-1.62:m.goalY,gz=m.goalZ;
-            if(!flying&&!swimmer&&!m.inWater)Navigate(m,gx,gy,gz);
-            const double dx = gx - m.x, dz = gz - m.z;
-            const double dist = std::sqrt(dx * dx + dz * dz);
-            if (dist < 0.5 && !target && m.groundPath.empty()) {
-                m.hasGoal = false;
-            } else {
-                const double step = speed * (m.onGround || flying || m.inWater ? 0.45 : 0.08);
-                m.vx += dx / std::max(dist, 0.01) * step * 0.35;
-                m.vz += dz / std::max(dist, 0.01) * step * 0.35;
-                const double hv = std::sqrt(m.vx * m.vx + m.vz * m.vz);
-                if (hv > step && hv > 0) {
-                    m.vx *= step / hv;
-                    m.vz *= step / hv;
-                }
-                if(!flying&&!swimmer&&m.onGround&&gy>m.y+0.4)m.vy=0.42;
-                if (flying || (swimmer && m.inWater))
-                    m.vy += std::clamp((m.goalY - m.y) * 0.02, -0.05, 0.05);
-                const float want = static_cast<float>(std::atan2(-dx, dz) * 180.0 / kPi);
-                float diff = std::fmod(want - m.yaw + 540.0f, 360.0f) - 180.0f;
-                m.yaw += std::clamp(diff, -30.0f, 30.0f);
-                if (!target)
-                    m.headYaw = m.yaw;
-                if (!flying && !m.inWater && m.onGround && !target) {
-                    const int ax = static_cast<int>(std::floor(m.x + dx / std::max(dist, 0.01)));
-                    const int az = static_cast<int>(std::floor(m.z + dz / std::max(dist, 0.01)));
-                    const int by = static_cast<int>(std::floor(m.y));
-                    if (!Solid(ax + 0.5, by - 0.5, az + 0.5) && !Solid(ax + 0.5, by - 1.5, az + 0.5) &&
-                        !Solid(ax + 0.5, by - 2.5, az + 0.5))
-                        m.hasGoal = false, m.vx = 0, m.vz = 0;
-                    const uint16_t ahead = World().GetBlock(ax, by, az);
-                    const uint16_t below = World().GetBlock(ax, by - 1, az);
-                    if (BlockRegistry::Instance().Name(ahead).contains("lava") ||
-                        BlockRegistry::Instance().Name(below).contains("lava"))
-                        m.hasGoal = false, m.vx = 0, m.vz = 0;
-                }
-            }
-        } else {m.groundPath.clear();m.pathIndex=0;}
+        steer(target);
     }
 
     void ActorManager::Navigate(Mob& m,double& x,double& y,double& z) {

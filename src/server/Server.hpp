@@ -1,4 +1,8 @@
 #pragma once
+#include "perlin_abi.h"
+#if PERLIN_API_REVISION >= 9
+#include "host/PluginDataCodec.hpp"
+#endif
 #include <utility>
 #include <expected>
 #include "server/access/Access.hpp"
@@ -241,6 +245,9 @@ namespace perlite {
         abi::host::Result<void> OpSetBlock(PluginCall&, const abi::BlockWrite&) override;
         abi::host::Result<abi::TextMessage> OpBlockName(PluginCall&, const abi::BlockCoord&) override;
         abi::host::Result<abi::ServerStatus> OpServerInfo(PluginCall&) override;
+#if PERLIN_API_REVISION >= 6
+        abi::host::Result<abi::ServerTickMetrics> OpServerTickMetricsGet(PluginCall&) override;
+#endif
         abi::host::Result<abi::GiveItemResult> OpGiveItem(PluginCall&, const abi::GiveItemRequest&) override;
         abi::host::Result<abi::PlayerDetails> OpPlayerInfo(PluginCall&, const abi::PlayerInfoRequest&) override;
         abi::host::Result<void> OpPlayerSetGameMode(PluginCall&, const abi::PlayerSetGameModeRequest&) override;
@@ -288,6 +295,49 @@ namespace perlite {
         abi::host::Result<void> OpEntitySetVelocity(PluginCall&, const abi::EntitySetVelocityRequest&) override;
         abi::host::Result<abi::ServerEntity> OpEntityInfo(PluginCall&, const abi::EntityInfoRequest&) override;
         abi::host::Result<void> OpEntitySetHealth(PluginCall&, const abi::EntitySetHealthRequest&) override;
+#if PERLIN_API_REVISION >= 7
+        abi::host::Result<uint64_t> OpServerActorSpawn(PluginCall&, const abi::ServerSpawnSpec&) override;
+        abi::host::Result<abi::ServerActorQueryResponse> OpServerActorQuery(PluginCall&, const abi::ServerActorQueryRequest&) override;
+        abi::host::Result<abi::ServerActorState> OpServerActorGet(PluginCall&, const abi::ServerActorGetRequest&) override;
+        abi::host::Result<void> OpServerActorPoseSet(PluginCall&, const abi::ServerActorPose&) override;
+        abi::host::Result<void> OpServerActorAppearanceSet(PluginCall&, const abi::ServerActorAppearance&) override;
+        abi::host::Result<void> OpServerActorVitalsSet(PluginCall&, const abi::ServerActorVitalsSetRequest&) override;
+        abi::host::Result<uint64_t> OpServerProjectileSpawn(PluginCall&, const abi::ServerProjectileSpec&) override;
+        abi::host::Result<uint64_t> OpServerFallingBlockSpawn(PluginCall&, const abi::ServerFallingBlockSpawnRequest&) override;
+        abi::host::Result<uint64_t> OpServerCrystalSpawn(PluginCall&, const abi::ServerCrystalSpawnRequest&) override;
+        abi::host::Result<abi::ServerActorTypesResponse> OpServerActorTypes(PluginCall&) override;
+#endif
+#if PERLIN_API_REVISION >= 8
+        abi::host::Result<abi::ServerRegionSnapshot> OpServerRegionRead(PluginCall&,const abi::ServerRegionSpec&) override;
+        abi::host::Result<uint32_t> OpServerBlocksApply(PluginCall&,const abi::ServerBlocksApplyRequest&) override;
+        abi::host::Result<abi::ServerActorTraits> OpServerActorTraitsGet(PluginCall&,const abi::ServerActorTraitsGetRequest&) override;
+        abi::host::Result<void> OpServerActorTraitsSet(PluginCall&,const abi::ServerActorTraits&) override;
+        abi::host::Result<uint32_t> OpServerRecipeRegister(PluginCall&,const abi::ServerRecipeSpec&) override;
+        abi::host::Result<abi::ServerRecipeListResponse> OpServerRecipeList(PluginCall&) override;
+        abi::host::Result<void> OpServerRecipeRemove(PluginCall&,const abi::ServerRecipeRemoveRequest&) override;
+        abi::host::Result<abi::ServerContentOwnedResponse> OpServerContentOwned(PluginCall&) override;
+        abi::host::Result<abi::RemoteApiInfo> OpServerClientApiGet(PluginCall&,const abi::ServerClientApiGetRequest&) override;
+#endif
+
+#if PERLIN_API_REVISION >= 9
+        abi::host::Result<void> OpServerActorNavigate(PluginCall&,const abi::ServerNavigationGoal&) override;
+        abi::host::Result<abi::ServerNavigationGoal> OpServerActorNavigationGet(PluginCall&,const abi::ServerActorNavigationGetRequest&) override;
+        abi::host::Result<void> OpServerActorHeldItemSet(PluginCall&,const abi::ServerActorHeldItemSetRequest&) override;
+        abi::host::Result<abi::ServerActorHeldItemGetResponse> OpServerActorHeldItemGet(PluginCall&,const abi::ServerActorHeldItemGetRequest&) override;
+        abi::host::Result<abi::ServerActorEffectsGetResponse> OpServerActorEffectsGet(PluginCall&,const abi::ServerActorEffectsGetRequest&) override;
+        abi::host::Result<void> OpServerActorEffectSet(PluginCall&,const abi::ServerActorEffectSetRequest&) override;
+        abi::host::Result<void> OpServerActorEffectsClear(PluginCall&,const abi::ServerActorEffectsClearRequest&) override;
+        abi::host::Result<abi::WorldVolumeSnapshot> OpServerRegionSnapshotFull(PluginCall&,const abi::ServerRegionSpec&) override;
+        abi::host::Result<void> OpTimerSet(PluginCall&, const abi::TimerSpec& r) override;
+        abi::host::Result<abi::TimerListResponse> OpTimerList(PluginCall&) override;
+        abi::host::Result<void> OpTimerAcknowledge(PluginCall&, const abi::TimerAcknowledgeRequest& r) override;
+        abi::host::Result<void> OpTimerCancel(PluginCall&, const abi::TimerCancelRequest& r) override;
+        abi::host::Result<void> OpDataJobSubmit(PluginCall&, const abi::DataJobSpec& r) override;
+        abi::host::Result<abi::DataJobListResponse> OpDataJobList(PluginCall&) override;
+        abi::host::Result<abi::DataJobResult> OpDataJobGet(PluginCall&, const abi::DataJobGetRequest& r) override;
+        abi::host::Result<void> OpDataJobCancel(PluginCall&, const abi::DataJobCancelRequest& r) override;
+        abi::host::Result<void> OpDataJobRelease(PluginCall&, const abi::DataJobReleaseRequest& r) override;
+#endif
         abi::host::Result<abi::RestText> OpRunCommand(PluginCall&, const abi::RunCommandRequest&) override;
         abi::host::Result<void> OpMotdSet(PluginCall&, const abi::MotdSetRequest&) override;
         abi::host::Result<void> OpLootTableOverride(PluginCall&, const abi::LootTableOverrideRequest&) override;
@@ -355,6 +405,9 @@ namespace perlite {
         std::unique_ptr<ChunkManager> chunks;
         int unloadCountdown = 100;
         std::array<std::unique_ptr<ChunkManager>, kDimensionCount> otherWorlds;
+#if PERLIN_API_REVISION >= 9
+        mods::PluginAsync pluginAsync{mods::PluginDataCodec};
+#endif
         std::unique_ptr<PluginHost> plugins;
         std::unique_ptr<LoopbackListener> loopback;
         std::unique_ptr<Listener> nethernet;
@@ -504,6 +557,9 @@ namespace perlite {
         int RunExecute(Session* from, const std::string& args);
         bool executeElevated = false;
         std::atomic<bool> stopRequested{false};
+#if PERLIN_API_REVISION >= 8
+        std::map<std::string,std::pair<std::string,abi::ServerRecipeSpec>> pluginRecipes;
+#endif
         std::map<std::pair<uint64_t, uint32_t>, abi::FormKind> formKinds;
         bool started = false;
     };

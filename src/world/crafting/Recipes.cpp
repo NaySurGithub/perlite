@@ -312,6 +312,11 @@ namespace perlite {
         }
         // Network recipe ids are session-local and must match the advertised catalog.
         for (size_t i = 0; i < crafting.size(); ++i) crafting[i].netId = static_cast<uint32_t>(i + 1);
+        nextRecipeId=static_cast<uint32_t>(crafting.size()+1);
+        RebuildBody();
+    }
+
+    void Recipes::RebuildBody() {
         proto::CraftingDataPacket p;
         std::mt19937_64 rng(42);
         const auto ingredient = [](const RecipeIngredient& in) {
@@ -562,10 +567,27 @@ namespace perlite {
                 " rejected, " + std::to_string(brewCount) + " brewing mixes, " + std::to_string(brewContainers) + " brewing container recipes, " + std::to_string(unsupported) + " unsupported/deprecated definitions");
     }
 
+    uint32_t Recipes::RegisterPluginRecipe(const void* owner,CraftRecipe recipe) {
+        if(!loaded||!owner||(pluginOwner&&pluginOwner!=owner)||nextRecipeId==0||pluginRecipeIds.size()>=256||
+           std::ranges::any_of(crafting,[&](const auto& r){return r.identifier==recipe.identifier;}))return 0;
+        pluginOwner=owner;recipe.netId=nextRecipeId++;auto id=recipe.netId;
+        pluginRecipeIds.insert(recipe.identifier);crafting.push_back(std::move(recipe));RebuildBody();return id;
+    }
+    bool Recipes::RemovePluginRecipe(const void* owner,const std::string& identifier) {
+        if(pluginOwner!=owner||!pluginRecipeIds.erase(identifier))return false;
+        std::erase_if(crafting,[&](const auto& r){return r.identifier==identifier;});RebuildBody();
+        if(pluginRecipeIds.empty())pluginOwner=nullptr;return true;
+    }
+    void Recipes::ClearPluginRecipes(const void* owner) {
+        if(pluginOwner!=owner)return;
+        std::erase_if(crafting,[&](const auto& r){return pluginRecipeIds.contains(r.identifier);});
+        pluginRecipeIds.clear();pluginOwner=nullptr;RebuildBody();
+    }
+
     const CraftRecipe* Recipes::ByNetId(uint32_t id) const {
-        if (id == 0 || id > crafting.size())
-            return nullptr;
-        return &crafting[id - 1];
+        if(id==0)return nullptr;
+        const auto it=std::lower_bound(crafting.begin(),crafting.end(),id,[](const CraftRecipe& r,uint32_t n){return r.netId<n;});
+        return it!=crafting.end()&&it->netId==id?&*it:nullptr;
     }
 
     const SmeltRecipe* Recipes::Smelt(const std::string& item, int station, int metadata) const {

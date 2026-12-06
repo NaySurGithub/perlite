@@ -1,4 +1,8 @@
 #include "server/Server.hpp"
+#include "plugin/ActorApiPolicy.hpp"
+#include "plugin/WorldApiPolicy.hpp"
+#include "world/crafting/Recipes.hpp"
+#include "world/actor/mob/MobRegistry.hpp"
 
 #include "common/Json.hpp"
 #include "common/Log.hpp"
@@ -105,11 +109,11 @@ namespace perlite {
             return s;
         }
 
-        abi::ServerEntity EntityOf(const Mob& m) {
+        abi::ServerEntity EntityOf(const Mob& m, int dimension = kOverworld) {
             abi::ServerEntity e;
             e.id = m.id;
             e.type = m.kind == 1 ? "minecraft:falling_block" : m.kind == 2 ? "minecraft:tnt" : m.def->id;
-            e.dimension = abi::Dimension::Overworld;
+            e.dimension = static_cast<abi::Dimension>(dimension);
             e.x = m.x;
             e.y = m.y;
             e.z = m.z;
@@ -253,6 +257,22 @@ namespace perlite {
         return abi::ServerStatus{config.name, static_cast<uint32_t>(InGamePlayers().size()), config.maxPlayers, tick,
                                  chunks ? chunks->BackendName() : ""};
     }
+#if PERLIN_API_REVISION >= 6
+    Result<abi::ServerTickMetrics> Server::OpServerTickMetricsGet(PluginCall&) {
+        abi::ServerTickMetrics info;
+        info.targetTicksPerSecond = tickRateTarget; info.frozen = frozen;
+        std::vector<double> sorted(tickMillis.begin(), tickMillis.end());
+        info.samples = static_cast<uint32_t>(sorted.size());
+        if (!sorted.empty()) {
+            std::ranges::sort(sorted);
+            for (double v : sorted) info.averageMs += v;
+            info.averageMs /= sorted.size();
+            const auto pct = [&](double p) { return sorted[std::min(sorted.size()-1, static_cast<size_t>(p * sorted.size()))]; };
+            info.p50Ms = pct(.50); info.p95Ms = pct(.95); info.p99Ms = pct(.99);
+        }
+        return info;
+    }
+#endif
     Result<abi::GiveItemResult> Server::OpGiveItem(PluginCall&, const abi::GiveItemRequest& r) {
         if (r.count == 0 || r.count > 4096)
             return Fail(Status::BadArguments);
@@ -530,7 +550,8 @@ namespace perlite {
         const int x0 = std::min(r.x0, r.x1), x1 = std::max(r.x0, r.x1);
         const int y0 = std::max(std::min(r.y0, r.y1), range.minY), y1 = std::min(std::max(r.y0, r.y1), range.MaxY());
         const int z0 = std::min(r.z0, r.z1), z1 = std::max(r.z0, r.z1);
-        const int64_t volume = int64_t{x1 - x0 + 1} * (y1 - y0 + 1) * (z1 - z0 + 1);
+        if(!worldapi::Cell(x0,y0,z0,range.minY,range.MaxY()) || !worldapi::Cell(x1,y1,z1,range.minY,range.MaxY())) return Fail(Status::BadArguments);
+        const int64_t volume = (int64_t{x1} - x0 + 1) * (int64_t{y1} - y0 + 1) * (int64_t{z1} - z0 + 1);
         if (volume <= 0 || volume > (1 << 20))
             return Fail(Status::BadArguments);
         const std::string name = FullName(r.block);
@@ -551,6 +572,169 @@ namespace perlite {
             }
         return changed;
     }
+#if PERLIN_API_REVISION >= 8
+    Result<abi::ServerRegionSnapshot> Server::OpServerRegionRead(PluginCall&,const abi::ServerRegionSpec& r) {
+        if(!ValidDimension(r.dimension)) return Fail(Status::BadArguments);
+        const int dim=static_cast<int>(r.dimension);const auto range=RangeOf(dim);
+        if(!worldapi::Region(r.x,r.y,r.z,r.width,r.height,r.depth,range.minY,range.MaxY())) return Fail(Status::BadArguments);
+        auto* world=LoadedWorld(dim);if(!world) return Fail(Status::Unavailable);
+        for(int x=r.x>>4;x<=(r.x+int(r.width)-1)>>4;++x)
+            for(int z=r.z>>4;z<=(r.z+int(r.depth)-1)>>4;++z) if(!world->Peek({x,z})) return Fail(Status::Unavailable);
+        abi::ServerRegionSnapshot out;out.region=r;out.indices.reserve(size_t(r.width)*r.height*r.depth);
+        std::map<uint16_t,uint16_t> palette;
+        auto& registry=BlockRegistry::Instance();
+        for(uint32_t y=0;y<r.height;++y)for(uint32_t z=0;z<r.depth;++z)for(uint32_t x=0;x<r.width;++x) {
+            auto id=world->GetBlock(r.x+int(x),r.y+int(y),r.z+int(z));
+            auto [it,inserted]=palette.try_emplace(id,static_cast<uint16_t>(out.palette.size()));
+            if(inserted) {abi::BlockInfo info;info.loaded=true;info.name=registry.Name(id);info.runtimeId=static_cast<uint32_t>(registry.Hash(id));
+                info.liquid=BlockLiquid(id)?1u:0u;for(const auto& [key,v]:registry.States(id))info.states.emplace_back(key,StateText(v));out.palette.push_back(std::move(info));}
+            out.indices.push_back(it->second);
+        }
+        return out;
+    }
+    Result<uint32_t> Server::OpServerBlocksApply(PluginCall&,const abi::ServerBlocksApplyRequest& r) {
+        if(!ValidDimension(r.dimension)||r.edits.size()>1024) return Fail(Status::BadArguments);
+        if(r.edits.empty())return 0u;
+        const int dim=static_cast<int>(r.dimension);const auto range=RangeOf(dim);auto* world=LoadedWorld(dim);
+        if(!world)return Fail(Status::Unavailable);
+        std::set<std::tuple<int,int,int>> coords;std::vector<uint16_t> blocks;blocks.reserve(r.edits.size());
+        auto& catalog=BlockCatalog::Instance();auto& registry=BlockRegistry::Instance();
+        for(const auto& e:r.edits) {
+            if(!worldapi::Cell(e.x,e.y,e.z,range.minY,range.MaxY())||!coords.emplace(e.x,e.y,e.z).second||e.name.empty()||e.name.size()>160||
+               !actorapi::Name(e.name)||e.states.size()>64)return Fail(Status::BadArguments);
+            if(!world->Peek({e.x>>4,e.z>>4}))return Fail(Status::Unavailable);
+            if(e.compare&&uint32_t(registry.Hash(world->GetBlock(e.x,e.y,e.z)))!=e.expectedHash)return Fail(Status::Failed);
+            const auto name=FullName(e.name);uint16_t block=BlockRegistry::kAir;
+            if(e.states.empty()) {if(name!="minecraft:air"&&!catalog.Knows(name))return Fail(Status::BadArguments);if(name!="minecraft:air")block=catalog.DefaultBlock(name);}
+            else {StateList states;std::set<std::string> keys;for(const auto& [k,v]:e.states) {
+                if(k.empty()||k.size()>128||v.size()>128||!actorapi::Name(k)||!actorapi::Name(v)||!keys.insert(k).second)return Fail(Status::BadArguments);
+                states.emplace_back(k,ParseState(v));}
+                std::ranges::sort(states,[](const auto& a,const auto& b){return a.first<b.first;});
+                auto hash=BlockNetworkHash(name,states);if(!catalog.KnownHash(hash))return Fail(Status::BadArguments);block=catalog.RegistryId(hash);
+            } blocks.push_back(block);
+        }
+        uint32_t changed=0;for(size_t i=0;i<r.edits.size();++i) {const auto& e=r.edits[i];if(world->GetBlock(e.x,e.y,e.z)!=blocks[i]) {ApplyBlock(dim,e.x,e.y,e.z,blocks[i]);++changed;}}
+        return changed;
+    }
+    Result<abi::ServerActorTraits> Server::OpServerActorTraitsGet(PluginCall&,const abi::ServerActorTraitsGetRequest& r) {
+        auto* manager=ManagerOf(r.entity);auto* m=manager?manager->Find(r.entity):nullptr;
+        if(!m||m->deathTime||m->projectile||m->kind!=actorkind::Mob||m->dragon)return Fail(Status::NotFound);
+        return abi::ServerActorTraits{m->id,m->apiAiEnabled,m->damage,m->growthPaused};
+    }
+    Result<void> Server::OpServerActorTraitsSet(PluginCall&,const abi::ServerActorTraits& r) {
+        auto* manager=ManagerOf(r.entity);auto* m=manager?manager->Find(r.entity):nullptr;
+        if(!m||m->deathTime||m->projectile||m->kind!=actorkind::Mob||m->dragon)return Fail(Status::NotFound);
+        if(!std::isfinite(r.attackDamage)||(r.attackDamage!=-1.f&&(r.attackDamage<0||r.attackDamage>2048)))return Fail(Status::BadArguments);
+        m->apiAiEnabled=r.aiEnabled;m->damage=r.attackDamage;m->growthPaused=r.growthPaused;
+        if(!r.aiEnabled){m->apiNavigationTicks=0;m->hasGoal=false;m->target=0;m->angry=false;m->groundPath.clear();m->pathIndex=0;m->vx=m->vz=0;m->fuse=-1;}
+        for(auto* player:PlayersIn(manager->Dimension()))player->MobData(*m);
+        return {};
+    }
+    Result<uint32_t> Server::OpServerRecipeRegister(PluginCall& c,const abi::ServerRecipeSpec& r) {
+        if(!sessions.empty())return Fail(Status::Unavailable);
+        if(!worldapi::ContentId(r.id)||r.count==0||r.count>64||r.ingredients.empty()||r.ingredients.size()>9||
+           (r.width==0)!=(r.height==0)||r.width>3||r.height>3||
+           (r.width&&r.width*r.height!=r.ingredients.size())||pluginRecipes.size()>=256)return Fail(Status::BadArguments);
+        if(pluginRecipes.contains(r.id))return Fail(Status::Failed);
+        CraftRecipe recipe;recipe.identifier=r.id;recipe.shaped=r.width!=0;recipe.width=r.width;recipe.height=r.height;
+        auto& catalog=BlockCatalog::Instance();auto* output=catalog.ItemByName(FullName(r.output));
+        if(!output||r.count>uint32_t(output->maxStack>0?output->maxStack:64))return Fail(Status::BadArguments);
+        recipe.output=output->name;recipe.outputId=output->networkId;recipe.outputCount=r.count;
+        for(const auto& in:r.ingredients) {
+            if(in.empty()){if(!recipe.shaped)return Fail(Status::BadArguments);recipe.input.push_back({"",1});continue;}
+            auto* item=catalog.ItemByName(FullName(in));if(!item)return Fail(Status::BadArguments);
+            auto name=item->name;if(name.starts_with("minecraft:"))name.erase(0,10);else return Fail(Status::BadArguments);
+            recipe.input.push_back({name,1});
+        }
+        if(std::ranges::none_of(recipe.input,[](const auto& in){return !in.item.empty();}))return Fail(Status::BadArguments);
+        if(recipe.output.starts_with("minecraft:"))recipe.output.erase(0,10);else return Fail(Status::BadArguments);
+        const auto id=Recipes::Instance().RegisterPluginRecipe(this,std::move(recipe));if(!id)return Fail(Status::Failed);
+        pluginRecipes.emplace(r.id,std::pair{c.plugin,r});return id;
+    }
+    Result<abi::ServerRecipeListResponse> Server::OpServerRecipeList(PluginCall& c) {
+        abi::ServerRecipeListResponse out;for(const auto& [_,r]:pluginRecipes)if(r.first==c.plugin)out.recipes.push_back(r.second);return out;
+    }
+    Result<void> Server::OpServerRecipeRemove(PluginCall& c,const abi::ServerRecipeRemoveRequest& r) {
+        if(!sessions.empty())return Fail(Status::Unavailable);
+        auto it=pluginRecipes.find(r.id);if(it==pluginRecipes.end()||it->second.first!=c.plugin)return Fail(Status::NotFound);
+        if(!Recipes::Instance().RemovePluginRecipe(this,r.id))return Fail(Status::Failed);
+        pluginRecipes.erase(it);return {};
+    }
+#endif
+
+#if PERLIN_API_REVISION >= 9
+    Result<void> Server::OpServerActorNavigate(PluginCall&,const abi::ServerNavigationGoal& r) {
+        auto* manager=ManagerOf(r.entity);auto* m=manager?manager->Find(r.entity):nullptr;
+        if(!m||!m->def||m->deathTime||m->projectile||m->kind!=actorkind::Mob||m->dragon)return Fail(Status::NotFound);
+        if(!r.ticks){m->apiNavigationTicks=0;m->hasGoal=false;m->groundPath.clear();m->pathIndex=0;return {};}
+        const auto range=RangeOf(manager->Dimension());
+        if(r.ticks>1200||!std::isfinite(r.speed)||r.speed<0.1f||r.speed>3.f||!actorapi::Position(r.x,r.y,r.z,range.minY,range.MaxY()))return Fail(Status::BadArguments);
+        if(!m->apiAiEnabled)return Fail(Status::Unavailable);
+        m->apiNavigationTicks=int(r.ticks);m->apiGoalX=r.x;m->apiGoalY=r.y;m->apiGoalZ=r.z;m->apiNavigationSpeed=r.speed;
+        m->groundPath.clear();m->pathIndex=0;m->pathRetryAge=0;m->target=0;return {};
+    }
+    Result<abi::ServerNavigationGoal> Server::OpServerActorNavigationGet(PluginCall&,const abi::ServerActorNavigationGetRequest& r) {
+        auto* manager=ManagerOf(r.entity);auto* m=manager?manager->Find(r.entity):nullptr;
+        if(!m||m->deathTime||m->projectile||m->kind!=actorkind::Mob||m->dragon)return Fail(Status::NotFound);
+        return abi::ServerNavigationGoal{r.entity,m->apiGoalX,m->apiGoalY,m->apiGoalZ,uint32_t(std::max(0,m->apiNavigationTicks)),m->apiNavigationSpeed};
+    }
+    Result<void> Server::OpServerActorHeldItemSet(PluginCall&,const abi::ServerActorHeldItemSetRequest& r) {
+        auto* manager=ManagerOf(r.entity);auto* m=manager?manager->Find(r.entity):nullptr;
+        if(!m||m->deathTime||m->projectile||m->kind!=actorkind::Mob||m->dragon)return Fail(Status::NotFound);
+        if(!actorapi::Name(r.item))return Fail(Status::BadArguments);
+        int16_t id=0;if(!r.item.empty()){auto* item=BlockCatalog::Instance().ItemByName(FullName(r.item));if(!item)return Fail(Status::NotFound);id=item->networkId;}
+        m->held=id;for(auto* player:PlayersIn(manager->Dimension()))player->MobHeldItem(*m);return {};
+    }
+    Result<abi::ServerActorHeldItemGetResponse> Server::OpServerActorHeldItemGet(PluginCall&,const abi::ServerActorHeldItemGetRequest& r) {
+        auto* manager=ManagerOf(r.entity);auto* m=manager?manager->Find(r.entity):nullptr;
+        if(!m||m->deathTime||m->projectile||m->kind!=actorkind::Mob||m->dragon)return Fail(Status::NotFound);
+        auto* item=m->held?BlockCatalog::Instance().ItemById(m->held):nullptr;return abi::ServerActorHeldItemGetResponse{item?item->name:std::string()};
+    }
+    Result<abi::ServerActorEffectsGetResponse> Server::OpServerActorEffectsGet(PluginCall&,const abi::ServerActorEffectsGetRequest& r) {
+        auto* manager=ManagerOf(r.entity);auto* m=manager?manager->Find(r.entity):nullptr;
+        if(!m||m->deathTime||m->projectile||m->kind!=actorkind::Mob||m->dragon)return Fail(Status::NotFound);
+        abi::ServerActorEffectsGetResponse out;for(const auto& [id,e]:m->status)out.effects.push_back({static_cast<abi::EffectId>(id),e.amplifier,e.remaining});
+        std::ranges::sort(out.effects,{},&abi::ServerMobStatus::effect);return out;
+    }
+    Result<void> Server::OpServerActorEffectSet(PluginCall&,const abi::ServerActorEffectSetRequest& r) {
+        auto* manager=ManagerOf(r.entity);auto* m=manager?manager->Find(r.entity):nullptr;
+        if(!m||m->deathTime||m->projectile||m->kind!=actorkind::Mob||m->dragon)return Fail(Status::NotFound);
+        const int id=int(r.effect);if((id!=10&&id!=19&&id!=20)||r.amplifier<0||r.amplifier>6||r.ticks<0||r.ticks>1200000)return Fail(Status::BadArguments);
+        if(!r.ticks)m->status.erase(id);else m->status[id]={r.amplifier,r.ticks,0};return {};
+    }
+    Result<void> Server::OpServerActorEffectsClear(PluginCall&,const abi::ServerActorEffectsClearRequest& r) {
+        auto* manager=ManagerOf(r.entity);auto* m=manager?manager->Find(r.entity):nullptr;
+        if(!m||m->deathTime||m->projectile||m->kind!=actorkind::Mob||m->dragon)return Fail(Status::NotFound);
+        m->status.clear();return {};
+    }
+    Result<abi::WorldVolumeSnapshot> Server::OpServerRegionSnapshotFull(PluginCall&,const abi::ServerRegionSpec& r) {
+        if(!ValidDimension(r.dimension))return Fail(Status::BadArguments);
+        const int dim=int(r.dimension);const auto range=RangeOf(dim);
+        if(!worldapi::Region(r.x,r.y,r.z,r.width,r.height,r.depth,range.minY,range.MaxY()))return Fail(Status::BadArguments);
+        auto* world=LoadedWorld(dim);if(!world)return Fail(Status::Unavailable);
+        abi::WorldVolumeSnapshot out;out.region=r;std::map<uint16_t,uint16_t> palette;
+        auto& registry=BlockRegistry::Instance();
+        auto index=[&](uint16_t id){auto [it,inserted]=palette.try_emplace(id,uint16_t(out.palette.size()));
+            if(inserted){abi::BlockInfo info;info.loaded=true;info.name=registry.Name(id);info.runtimeId=uint32_t(registry.Hash(id));
+                for(const auto& [k,v]:registry.States(id))info.states.emplace_back(k,StateText(v));out.palette.push_back(std::move(info));}return it->second;};
+        for(uint32_t y=0;y<r.height;++y)for(uint32_t z=0;z<r.depth;++z)for(uint32_t x=0;x<r.width;++x){
+            const int wx=r.x+int(x),wy=r.y+int(y),wz=r.z+int(z);const auto* col=world->Column(wx>>4,wz>>4);
+            if(!col)return Fail(Status::Unavailable);
+            out.primary.push_back(index(col->Get(wx&15,wy,wz&15)));
+            out.secondary.push_back(index(col->GetLiquid(wx&15,wy,wz&15)));
+            out.biomes.push_back(col->BlockNetBiome(wx&15,wy,wz&15));
+        }return out;
+    }
+    Result<void> Server::OpTimerSet(PluginCall& ctx, const abi::TimerSpec& r) { const auto status=pluginAsync.SetTimer(ctx.plugin,r); if(status!=Status::Ok)return Fail(status); return {}; }
+    Result<abi::TimerListResponse> Server::OpTimerList(PluginCall& ctx) { return pluginAsync.ListTimers(ctx.plugin); }
+    Result<void> Server::OpTimerAcknowledge(PluginCall& ctx, const abi::TimerAcknowledgeRequest& r) { const auto status=pluginAsync.AckTimer(ctx.plugin,r.id,r.count); if(status!=Status::Ok)return Fail(status); return {}; }
+    Result<void> Server::OpTimerCancel(PluginCall& ctx, const abi::TimerCancelRequest& r) { const auto status=pluginAsync.CancelTimer(ctx.plugin,r.id); if(status!=Status::Ok)return Fail(status); return {}; }
+    Result<void> Server::OpDataJobSubmit(PluginCall& ctx, const abi::DataJobSpec& r) { const auto status=pluginAsync.Submit(ctx.plugin,r); if(status!=Status::Ok)return Fail(status); return {}; }
+    Result<abi::DataJobListResponse> Server::OpDataJobList(PluginCall& ctx) { return pluginAsync.List(ctx.plugin); }
+    Result<abi::DataJobResult> Server::OpDataJobGet(PluginCall& ctx, const abi::DataJobGetRequest& r) { return pluginAsync.Get(ctx.plugin,r.id); }
+    Result<void> Server::OpDataJobCancel(PluginCall& ctx, const abi::DataJobCancelRequest& r) { const auto status=pluginAsync.Cancel(ctx.plugin,r.id); if(status!=Status::Ok)return Fail(status); return {}; }
+    Result<void> Server::OpDataJobRelease(PluginCall& ctx, const abi::DataJobReleaseRequest& r) { const auto status=pluginAsync.Release(ctx.plugin,r.id); if(status!=Status::Ok)return Fail(status); return {}; }
+#endif
     Result<abi::TimeGetResponse> Server::OpTimeGet(PluginCall&) {
         return abi::TimeGetResponse{dayTime, dayTime / 24000, static_cast<int32_t>(dayTime % 24000)};
     }
@@ -632,6 +816,9 @@ namespace perlite {
     }
 
     Result<uint64_t> Server::OpEntitySpawn(PluginCall&, const abi::EntitySpawnRequest& r) {
+        const auto range = RangeOf(kOverworld);
+        if (!actorapi::Position(r.x,r.y,r.z,range.minY,range.MaxY()) || r.type.empty() || r.type.size()>160)
+            return Fail(Status::BadArguments);
         Mob* m = mobWorld->Spawn(FullName(r.type), r.x, r.y, r.z, true);
         if (!m)
             return Fail(Status::BadArguments);
@@ -668,18 +855,22 @@ namespace perlite {
         return {};
     }
     Result<bool> Server::OpEntityDamage(PluginCall&, const abi::EntityDamageRequest& r) {
-        if (!(ManagerOf(r.entity) ? ManagerOf(r.entity)->Find(r.entity) : nullptr))
-            return Fail(Status::NotFound);
-        return (ManagerOf(r.entity) ? *ManagerOf(r.entity) : *mobWorld).Damage(r.entity, r.amount);
+        if (!std::isfinite(r.amount) || r.amount < 0) return Fail(Status::BadArguments);
+        auto* manager = ManagerOf(r.entity);
+        if (!manager || !manager->Find(r.entity)) return Fail(Status::NotFound);
+        return manager->Damage(r.entity, r.amount);
     }
     Result<void> Server::OpEntityTeleport(PluginCall&, const abi::EntityTeleportRequest& r) {
         Mob* m = (ManagerOf(r.entity) ? ManagerOf(r.entity)->Find(r.entity) : nullptr);
         if (!m)
             return Fail(Status::NotFound);
+        const auto range = RangeOf(ManagerOf(r.entity)->Dimension());
+        if (!actorapi::Position(r.x,r.y,r.z,range.minY,range.MaxY())) return Fail(Status::BadArguments);
         m->x = r.x;
         m->y = r.y;
         m->z = r.z;
         m->vx = m->vy = m->vz = 0;
+        m->onGround = false; m->hasGoal = false; m->groundPath.clear(); m->pathIndex = 0;
         MobsIn(ManagerOf(m->id) ? ManagerOf(m->id)->Dimension() : 0).Moved(*m);
         return {};
     }
@@ -687,6 +878,7 @@ namespace perlite {
         Mob* m = (ManagerOf(r.entity) ? ManagerOf(r.entity)->Find(r.entity) : nullptr);
         if (!m)
             return Fail(Status::NotFound);
+        if (!actorapi::Velocity(r.x,r.y,r.z)) return Fail(Status::BadArguments);
         m->vx = r.x;
         m->vy = r.y;
         m->vz = r.z;
@@ -694,22 +886,146 @@ namespace perlite {
         return {};
     }
     Result<abi::ServerEntity> Server::OpEntityInfo(PluginCall&, const abi::EntityInfoRequest& r) {
-        const Mob* m = (ManagerOf(r.entity) ? ManagerOf(r.entity)->Find(r.entity) : nullptr);
+        auto* manager = ManagerOf(r.entity);
+        const Mob* m = manager ? manager->Find(r.entity) : nullptr;
         if (!m)
             return Fail(Status::NotFound);
-        return EntityOf(*m);
+        return EntityOf(*m, manager->Dimension());
     }
     Result<void> Server::OpEntitySetHealth(PluginCall&, const abi::EntitySetHealthRequest& r) {
         Mob* m = (ManagerOf(r.entity) ? ManagerOf(r.entity)->Find(r.entity) : nullptr);
         if (!m || m->deathTime > 0)
             return Fail(Status::NotFound);
+        if (!std::isfinite(r.health)) return Fail(Status::BadArguments);
         if (r.health <= 0) {
             (ManagerOf(r.entity) ? *ManagerOf(r.entity) : *mobWorld).Kill(r.entity);
             return {};
         }
         m->health = std::min(r.health, m->maxHealth > 0 ? m->maxHealth : m->def->health);
+        if (auto* manager = ManagerOf(r.entity)) for (auto* s : PlayersIn(manager->Dimension())) s->MobHealth(*m);
         return {};
     }
+
+#if PERLIN_API_REVISION >= 7
+    namespace {
+        bool ActorPosition(int dim,double x,double y,double z) {
+            const auto range=RangeOf(dim);
+            return actorapi::Position(x,y,z,range.minY,range.MaxY());
+        }
+        bool ActorChunkLoaded(ChunkManager* world,double x,double z) {
+            return world && world->Peek({static_cast<int>(std::floor(x)) >> 4,static_cast<int>(std::floor(z)) >> 4});
+        }
+        abi::ServerActorState ActorState(const Mob& m,int dim) {
+            abi::ServerActorState r;
+            r.entity=EntityOf(m,dim);r.vx=m.vx;r.vy=m.vy;r.vz=m.vz;r.pitch=m.pitch;r.headYaw=m.headYaw;
+            r.name=m.customName;r.persistent=m.persistent;r.onGround=m.onGround;r.variant=m.variant;r.color=m.color;r.kind=m.kind;r.age=m.age;
+            return r;
+        }
+        bool IsLiveMob(const Mob* m) { return m && m->kind==actorkind::Mob && !m->projectile && !m->deathTime && m->health>0; }
+    }
+    Result<uint64_t> Server::OpServerActorSpawn(PluginCall&, const abi::ServerSpawnSpec& r) {
+        if (!ValidDimension(r.dimension) || r.type.empty() || r.type.size()>160 || !actorapi::Name(r.type) || !actorapi::Name(r.name) ||
+            !actorapi::Rotation(r.yaw,r.pitch,r.yaw)) return Fail(Status::BadArguments);
+        const int dim=static_cast<int>(r.dimension);
+        if (!ActorPosition(dim,r.x,r.y,r.z) || !FindMob(FullName(r.type).c_str())) return Fail(Status::BadArguments);
+        if (!ActorChunkLoaded(LoadedWorld(dim),r.x,r.z)) return Fail(Status::Unavailable);
+        const ActorManager::SpawnAppearance appearance{actorapi::Angle(r.yaw),r.pitch,r.baby,r.name};
+        auto* mob=MobsIn(dim).Spawn(FullName(r.type),r.x,r.y,r.z,r.persistent,&appearance);
+        return mob ? Result<uint64_t>(mob->id) : Fail(Status::Failed);
+    }
+    Result<abi::ServerActorQueryResponse> Server::OpServerActorQuery(PluginCall&,const abi::ServerActorQueryRequest& r) {
+        if (!ValidDimension(r.dimension)||!std::isfinite(r.x)||!std::isfinite(r.y)||!std::isfinite(r.z)||
+            !std::isfinite(r.radius)||r.radius<0||r.radius>30000000||r.limit<1||r.limit>1024||r.type.size()>160||!actorapi::Name(r.type))
+            return Fail(Status::BadArguments);
+        const int dim=static_cast<int>(r.dimension);
+        abi::ServerActorQueryResponse out; const std::string type=r.type.empty()?std::string{}:FullName(r.type);
+        for (const auto& m:MobsIn(dim).All()) {
+            if (m.deathTime || m.health<=0 || !m.def) continue;
+            if (r.radius>0) { const double dx=m.x-r.x,dy=m.y-r.y,dz=m.z-r.z;
+                if (dx*dx+dy*dy+dz*dz>r.radius*r.radius) continue; }
+            auto state=ActorState(m,dim); if (!type.empty() && state.entity.type!=type) continue;
+            out.actors.push_back(std::move(state)); if(out.actors.size()>=r.limit) break;
+        }
+        return out;
+    }
+    Result<abi::ServerActorState> Server::OpServerActorGet(PluginCall&,const abi::ServerActorGetRequest& r) {
+        auto* manager=ManagerOf(r.entity); auto* m=manager?manager->Find(r.entity):nullptr;
+        if(!m||m->deathTime||!m->def) return Fail(Status::NotFound);
+        return ActorState(*m,manager->Dimension());
+    }
+    Result<void> Server::OpServerActorPoseSet(PluginCall&,const abi::ServerActorPose& r) {
+        auto* manager=ManagerOf(r.entity); auto* m=manager?manager->Find(r.entity):nullptr;
+        if(!m||m->deathTime) return Fail(Status::NotFound);
+        if(!ActorPosition(manager->Dimension(),r.x,r.y,r.z)||!actorapi::Rotation(r.yaw,r.pitch,r.headYaw)) return Fail(Status::BadArguments);
+        if(!ActorChunkLoaded(LoadedWorld(manager->Dimension()),r.x,r.z)) return Fail(Status::Unavailable);
+        m->x=r.x;m->y=r.y;m->z=r.z;m->yaw=actorapi::Angle(r.yaw);m->headYaw=actorapi::Angle(r.headYaw);m->pitch=r.pitch;
+        if(!r.keepVelocity) m->vx=m->vy=m->vz=0;
+        m->onGround=false;m->hasGoal=false;m->goalTicks=0;m->groundPath.clear();m->pathIndex=0;m->pathRetryAge=0;
+        manager->Moved(*m);return {};
+    }
+    Result<void> Server::OpServerActorAppearanceSet(PluginCall&,const abi::ServerActorAppearance& r) {
+        auto* manager=ManagerOf(r.entity); auto* m=manager?manager->Find(r.entity):nullptr;
+        if(!IsLiveMob(m)) return Fail(Status::NotFound);
+        if(!actorapi::Name(r.name)) return Fail(Status::BadArguments);
+        m->customName=r.name;
+        if(m->baby!=r.baby) {m->baby=r.baby;m->growTicks=-1;m->growthPaused=false;}
+        m->persistent=r.persistent||m->dragon||!m->tameOwner.empty();
+        manager->RefreshMetadata(*m);return {};
+    }
+    Result<void> Server::OpServerActorVitalsSet(PluginCall&,const abi::ServerActorVitalsSetRequest& r) {
+        auto* manager=ManagerOf(r.entity);auto* m=manager?manager->Find(r.entity):nullptr;
+        if(!IsLiveMob(m)) return Fail(Status::NotFound);
+        if(!actorapi::Vitals(r.health,r.maxHealth)) return Fail(Status::BadArguments);
+        m->maxHealth=r.maxHealth;
+        if(r.health==0) { manager->Kill(r.entity); return {}; }
+        m->health=r.health;
+        for(auto* s:PlayersIn(manager->Dimension())) s->MobHealth(*m);
+        return {};
+    }
+    Result<uint64_t> Server::OpServerProjectileSpawn(PluginCall&,const abi::ServerProjectileSpec& r) {
+        if(!ValidDimension(r.dimension)||!actorapi::Projectile(static_cast<int>(r.kind))||!actorapi::Velocity(r.vx,r.vy,r.vz)) return Fail(Status::BadArguments);
+        const int dim=static_cast<int>(r.dimension);
+        if(!ActorPosition(dim,r.x,r.y,r.z)) return Fail(Status::BadArguments);
+        if(!ActorChunkLoaded(LoadedWorld(dim),r.x,r.z)) return Fail(Status::Unavailable);
+        if(r.owner) {
+            auto* actor=ManagerOf(r.owner);auto* player=FindSession(r.owner);
+            if(!(actor&&actor->Dimension()==dim&&actor->Find(r.owner)&&!actor->Find(r.owner)->deathTime) &&
+                !(player&&player->InGame()&&!player->Dead()&&player->DimensionId()==dim)) return Fail(Status::NotFound);
+        }
+        const int type=static_cast<int>(r.kind);
+        const bool pickup=r.pickup && (type==projectile::Arrow||type==projectile::Trident);
+        ItemStack ammunition;
+        const ItemStack* item=nullptr;
+        if(type==projectile::Firework||type==projectile::Trident) {
+            const auto* def=BlockCatalog::Instance().ItemByName(type==projectile::Firework?"minecraft:firework_rocket":"minecraft:trident");
+            if(!def) return Fail(Status::Unavailable);
+            ammunition.networkId=def->networkId;ammunition.count=1;item=&ammunition;
+        }
+        auto* m=MobsIn(dim).SpawnProjectile(type,r.x,r.y,r.z,r.vx,r.vy,r.vz,r.owner,pickup,item);
+        return m?Result<uint64_t>(m->id):Fail(Status::Failed);
+    }
+    Result<uint64_t> Server::OpServerFallingBlockSpawn(PluginCall&,const abi::ServerFallingBlockSpawnRequest& r) {
+        if(!ValidDimension(r.dimension)||r.block.empty()||r.block.size()>160||!actorapi::Name(r.block)) return Fail(Status::BadArguments);
+        const int dim=static_cast<int>(r.dimension);const auto name=FullName(r.block);
+        if(!ActorPosition(dim,r.x,r.y,r.z)||!BlockCatalog::Instance().Knows(name)) return Fail(Status::BadArguments);
+        const uint16_t block=BlockCatalog::Instance().DefaultBlock(name);
+        if(!block||BlockLiquid(block)) return Fail(Status::BadArguments);
+        if(!ActorChunkLoaded(LoadedWorld(dim),r.x,r.z)) return Fail(Status::Unavailable);
+        auto* m=MobsIn(dim).SpawnFallingBlock(r.x,r.y,r.z,block);return m?Result<uint64_t>(m->id):Fail(Status::Failed);
+    }
+    Result<uint64_t> Server::OpServerCrystalSpawn(PluginCall&,const abi::ServerCrystalSpawnRequest& r) {
+        if(!ValidDimension(r.dimension)) return Fail(Status::BadArguments);
+        const int dim=static_cast<int>(r.dimension);
+        if(!ActorPosition(dim,r.x,r.y,r.z)) return Fail(Status::BadArguments);
+        if(!ActorChunkLoaded(LoadedWorld(dim),r.x,r.z)) return Fail(Status::Unavailable);
+        auto* m=MobsIn(dim).SpawnCrystal(r.x,r.y,r.z,r.showBase);return m?Result<uint64_t>(m->id):Fail(Status::Failed);
+    }
+    Result<abi::ServerActorTypesResponse> Server::OpServerActorTypes(PluginCall&) {
+        abi::ServerActorTypesResponse out;
+        for(const auto& type:MobRegistry::Instance().All()) out.types.emplace_back(type.def.id);
+        std::ranges::sort(out.types);out.types.erase(std::unique(out.types.begin(),out.types.end()),out.types.end());return out;
+    }
+#endif
 
     Result<abi::RestText> Server::OpRunCommand(PluginCall& c, const abi::RunCommandRequest& r) {
         LogInfo("[" + c.plugin + "] ran /" + r.line);

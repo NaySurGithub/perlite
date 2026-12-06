@@ -1,6 +1,10 @@
 // Content mods (Perlin API revision 3): entities, items, blocks and biomes registered by server mods,
 // simulated on their vanilla bases, announced to the client mods that draw them over the mod channel.
 #include "server/Server.hpp"
+#include "plugin/WorldApiPolicy.hpp"
+#if PERLIN_API_REVISION >= 8
+#include <perlin/peer_api.hpp>
+#endif
 
 #include "world/actor/ActorManager.hpp"
 #include "world/actor/mob/MobRegistry.hpp"
@@ -42,7 +46,7 @@ namespace perlite {
                 s.remove_prefix(10);
             return std::string(s);
         }
-        bool ContentId(const std::string& id) { return id.contains(':') && !id.starts_with("minecraft:") && id.size() <= 128; }
+        bool ContentId(const std::string& id) { return worldapi::ContentId(id); }
         std::string Quote(const std::string& s) {
             std::string out = "\"";
             for (const char c : s) {
@@ -82,8 +86,10 @@ namespace perlite {
 
     Result<void> Server::OpContentEntityRegister(PluginCall& c, const abi::ContentEntity& r) {
         EnsureContent();
-        if (!ContentId(r.id))
-            return Fail(Status::BadArguments);
+        if (!ContentId(r.id)) return Fail(Status::BadArguments);
+        if(content->entries.size()>=4096 || std::ranges::any_of(content->entries,[&](const auto& e){return e.id==r.id&&(e.owner!=c.plugin||e.kind!="entity");}))return Fail(Status::Denied);
+        if(!std::isfinite(r.health)||!std::isfinite(r.width)||!std::isfinite(r.height)||!std::isfinite(r.speed)||!std::isfinite(r.attack)||
+           r.health<0||r.health>2048||r.width<0||r.width>16||r.height<0||r.height>16||r.speed<0||r.speed>4||r.attack<0||r.attack>2048||r.drops.size()>128||r.spawns.size()>64)return Fail(Status::BadArguments);
         const MobType* t = MobRegistry::Instance().AddContent(r.id, FullName(r.base), r.clientBase.empty() ? "" : FullName(r.clientBase),
                                                                r.health, r.width, r.height, r.speed, r.attack);
         if (!t)
@@ -106,6 +112,7 @@ namespace perlite {
         EnsureContent();
         if (!ContentId(r.id) || !BlockCatalog::Instance().ItemByName(FullName(r.base)))
             return Fail(Status::BadArguments);
+        if(content->entries.size()>=4096 || std::ranges::any_of(content->entries,[&](const auto& e){return e.id==r.id&&(e.owner!=c.plugin||e.kind!="item");}))return Fail(Status::Denied);
         BlockCatalog::Instance().Alias(r.id, FullName(r.base));
         std::erase_if(content->entries, [&](const abi::ContentEntry& e) { return e.kind == "item" && e.id == r.id; });
         content->entries.push_back({"item", r.id, c.plugin,
@@ -119,6 +126,7 @@ namespace perlite {
         EnsureContent();
         if (!ContentId(r.id) || !BlockCatalog::Instance().Knows(FullName(r.base)))
             return Fail(Status::BadArguments);
+        if(content->entries.size()>=4096 || std::ranges::any_of(content->entries,[&](const auto& e){return e.id==r.id&&(e.owner!=c.plugin||e.kind!="block");}))return Fail(Status::Denied);
         BlockCatalog::Instance().Alias(r.id, FullName(r.base));
         if (!r.drops.empty()) {
             std::string error;
@@ -138,12 +146,13 @@ namespace perlite {
         for (const std::string& n : r.replaces)
             if (const int i = BiomeIndex(n); i >= 0)
                 b.replaces.push_back(i);
-        if (!ContentId(r.id) || b.base < 0 || b.replaces.empty() || r.share < 0 || r.share > 1)
+        if (!ContentId(r.id) || b.base < 0 || b.replaces.empty() || !std::isfinite(r.share) || r.share < 0 || r.share > 1)
             return Fail(Status::BadArguments);
         if (!r.surface.empty())
             b.surface = BlockCatalog::Instance().DefaultBlock(FullName(r.surface));
         if (!r.filler.empty())
             b.filler = BlockCatalog::Instance().DefaultBlock(FullName(r.filler));
+        if(content->entries.size()>=4096 || std::ranges::any_of(content->entries,[&](const auto& e){return e.id==r.id&&(e.owner!=c.plugin||e.kind!="biome");}))return Fail(Status::Denied);
         std::erase_if(content->biomes, [&](const ContentState::Biome& e) { return e.def.id == r.id; });
         content->biomes.push_back(b);
         std::erase_if(content->entries, [&](const abi::ContentEntry& e) { return e.kind == "biome" && e.id == r.id; });
@@ -155,8 +164,9 @@ namespace perlite {
         return {};
     }
 
-    Result<void> Server::OpContentUnregister(PluginCall&, const abi::ContentUnregisterRequest& r) {
+    Result<void> Server::OpContentUnregister(PluginCall& c, const abi::ContentUnregisterRequest& r) {
         EnsureContent();
+        if(std::ranges::any_of(content->entries,[&](const auto& e){return e.kind==r.kind&&e.id==r.id&&e.owner!=c.plugin;}))return Fail(Status::Denied);
         const size_t before = content->entries.size();
         std::erase_if(content->entries, [&](const abi::ContentEntry& e) { return e.kind == r.kind && e.id == r.id; });
         if (content->entries.size() == before)
@@ -178,6 +188,17 @@ namespace perlite {
         return out;
     }
 
+#if PERLIN_API_REVISION >= 8
+    Result<abi::ServerContentOwnedResponse> Server::OpServerContentOwned(PluginCall& c) {
+        EnsureContent();abi::ServerContentOwnedResponse out;
+        for(const auto& e:content->entries)if(e.owner==c.plugin)out.entries.push_back(e);return out;
+    }
+    Result<abi::RemoteApiInfo> Server::OpServerClientApiGet(PluginCall&,const abi::ServerClientApiGetRequest& r) {
+        auto* player=FindSession(r.player);if(!player||!player->InGame())return Fail(Status::NotFound);
+        abi::RemoteApiInfo out;out.revision=player->contentClientRevision;out.negotiated=out.revision>=8;
+        out.features=::perlin::peer_api::Features(out.revision);return out;
+    }
+#endif
     Result<void> Server::OpModChannelSend(PluginCall&, const abi::ModChannelMessage& m) {
         if (m.channel.empty() || m.channel.size() > 64 || m.body.size() > 65536 || m.channel.starts_with("perlin:"))
             return Fail(Status::BadArguments);
@@ -218,6 +239,10 @@ namespace perlite {
             // A client mod for content: it gets the content list now and the type of every content
             // entity it is shown from now on.
             from.contentClient = true;
+#if PERLIN_API_REVISION >= 8
+            from.contentClientRevision=::perlin::peer_api::ParseRevision(body);
+            if(from.contentClientRevision>=8)from.SendModChannel("perlin:api",std::to_string(abi::kApiRevision));
+#endif
             AnnounceContent();
             return;
         }

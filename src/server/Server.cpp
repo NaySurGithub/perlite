@@ -64,6 +64,7 @@ namespace perlite {
 
     Server::~Server() {
         Stop();
+        Recipes::Instance().ClearPluginRecipes(this);
     }
 
     bool Server::Start(std::string& error) {
@@ -281,6 +282,13 @@ namespace perlite {
             if(!storage->LoadActors(d,data)||!MobsIn(d).LoadPersistent(data)) {
                 error="invalid or unsupported saved Perlite actors in dimension "+std::to_string(d)+"; restore a backup or enable its required mods";
                 plugins->UnloadAll();
+#if PERLIN_API_REVISION >= 9
+        pluginAsync.Clear();
+#endif
+                Recipes::Instance().ClearPluginRecipes(this);
+#if PERLIN_API_REVISION >= 8
+                pluginRecipes.clear();
+#endif
                 if (nethernet) nethernet->Stop();
                 loopback->Stop();
                 return false;
@@ -374,6 +382,13 @@ namespace perlite {
             nethernet->Stop();
         loopback->Stop();
         plugins->UnloadAll();
+#if PERLIN_API_REVISION >= 9
+        pluginAsync.Clear();
+#endif
+        Recipes::Instance().ClearPluginRecipes(this);
+#if PERLIN_API_REVISION >= 8
+        pluginRecipes.clear();
+#endif
         redstone.Clear();
         chunks.reset();
         for (auto& w : otherWorlds)
