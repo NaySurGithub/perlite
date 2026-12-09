@@ -9,7 +9,7 @@
 #include <thread>
 
 using namespace perlite;
-namespace proto = perlite::proto2225;
+namespace proto = perlite::proto2259;
 
 int main() {
     CHECK(perlite_abi_version() == 1);
@@ -26,8 +26,8 @@ int main() {
 
     perlite_conn* conn = perlite_connect_loopback(server);
     CHECK(conn != nullptr);
-    perlite::proto2225::RequestNetworkSettingsPacket req;
-    req.clientProtocol = 2225;
+    perlite::proto2259::RequestNetworkSettingsPacket req;
+    req.clientProtocol = 2259;
     std::vector<uint8_t> body, content;
     perlite::net::EncodeChecked(req, body);
     BatchCodec::AppendPacket(content, proto::RequestNetworkSettingsPacket::kId, body);

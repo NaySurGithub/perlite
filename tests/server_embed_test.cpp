@@ -12,7 +12,7 @@
 #include <thread>
 
 using namespace perlite;
-namespace proto = perlite::proto2225;
+namespace proto = perlite::proto2259;
 
 template <class P> static bool SendPacket(Transport& t, BatchCodec& codec, const P& packet) {
     std::vector<uint8_t> body, content;
