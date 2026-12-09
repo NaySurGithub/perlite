@@ -1763,16 +1763,16 @@ namespace perlite {
 
     void Server::BuildItemPackets() {
         BlockCatalog& catalog = BlockCatalog::Instance();
-        proto2225::ItemRegistryPacket registry;
+        proto2259::ItemRegistryPacket registry;
         std::unordered_map<std::string, const std::vector<uint8_t>*> components;
         for (const NamedNbt& c : BedrockData::Instance().ItemComponents())
             components[c.name] = &c.nbt;
         for (const CatalogItem& item : catalog.Items()) {
-            proto2225::ItemstatesEntry entry;
+            proto2259::ItemstatesEntry entry;
             entry.name = item.name;
             entry.runtimeId = item.networkId;
             entry.componentBased = item.componentBased;
-            entry.version = static_cast<proto2225::ItemstatesEntryVersion>(item.version);
+            entry.version = static_cast<proto2259::ItemstatesEntryVersion>(item.version);
             if (const auto it = components.find(item.name); it != components.end())
                 entry.nbt.bytes = *it->second;
             registry.itemstates.push_back(std::move(entry));
