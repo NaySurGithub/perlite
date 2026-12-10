@@ -3,6 +3,7 @@
 
 /* Native gameplay and host-provided loopback plugin snapshots. */
 #define PERLITE_NATIVE_GAMEPLAY_AND_HOST_PLUGINS 1
+#define PERLITE_HAS_EMBEDDED_PROTOCOL_INFO 1
 
 #include <stddef.h>
 #include <stdint.h>
@@ -38,6 +39,8 @@ typedef struct perlite_options {
 typedef void (*perlite_log_fn)(int level, const char* text, void* user);
 
 PERLITE_API uint32_t perlite_abi_version(void);
+PERLITE_API int32_t perlite_bedrock_protocol(void);
+PERLITE_API const char* perlite_bedrock_version(void);
 PERLITE_API void perlite_set_log(perlite_log_fn fn, void* user);
 
 PERLITE_API perlite_server* perlite_create(const perlite_options* options);

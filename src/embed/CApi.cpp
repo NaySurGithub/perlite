@@ -3,6 +3,7 @@
 
 #include "common/Json.hpp"
 #include "common/Log.hpp"
+#include "network/session/SessionInternal.hpp"
 #include "server/Server.hpp"
 #include "server/ViewDistance.hpp"
 
@@ -38,6 +39,14 @@ extern "C" {
 
 PERLITE_API uint32_t perlite_abi_version(void) {
     return 1;
+}
+
+PERLITE_API int32_t perlite_bedrock_protocol(void) {
+    return perlite::detail::kProtocol;
+}
+
+PERLITE_API const char* perlite_bedrock_version(void) {
+    return perlite::detail::kGameVersion;
 }
 
 PERLITE_API void perlite_set_log(perlite_log_fn fn, void* user) {
