@@ -6,6 +6,7 @@
 #include "world/level/levelgen/bedrock/Fill.hpp"
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -14,6 +15,7 @@ namespace perlite::bedrock {
     class Carvers {
     public:
         explicit Carvers(uint32_t levelSeed);
+        ~Carvers();
         void Carve(const AquiferNoises& noises, const BedrockTerrain& terrain, const SurfaceAt& surface, ProtoChunk& chunk) const;
 
         struct Segment {
@@ -40,9 +42,15 @@ namespace perlite::bedrock {
     private:
         uint8_t Flags(uint16_t block) const;
         Plan PlanAt(int x, int z, int minY) const;
+        // A chunk carves the tunnels started by every chunk within 8, so each
+        // start chunk's plan is needed by ~289 neighbours; plans are cached.
+        std::shared_ptr<const Plan> CachedPlan(int x, int z, int minY) const;
         uint32_t levelSeed;
         std::pair<uint32_t, uint32_t> multipliers;
-        mutable std::vector<uint8_t> flags;  // by block id, bit 7 = known
+        // By block id, bit 7 = known. Read without locking on the hot path.
+        std::unique_ptr<std::atomic<uint8_t>[]> flags;
+        struct PlanCache;
+        std::unique_ptr<PlanCache> planCache;
         uint16_t air, sandstone, grass;
     };
 }

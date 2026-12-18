@@ -281,7 +281,7 @@ namespace perlite::bedrock {
 
         struct RegionView final : BlockView {
             RegionView(ChunkPos destination, ChunkPos origin, const ChunkColumn* const* columns, ChunkColumn& target)
-                : dst(destination),src(origin),region(columns),out(target) {heightCache.fill(NoHeight);solidCache.fill(NoHeight);}
+                : dst(destination),src(origin),region(columns),out(target) {heightCache.fill(NoHeight);solidCache.fill(NoHeight);changedColumns.fill(0);}
             ChunkPos dst,src;
             const ChunkColumn* const* region;
             ChunkColumn& out;
@@ -289,6 +289,9 @@ namespace perlite::bedrock {
             int operations=MaxOps;
             bool roofedForest=false;
             mutable std::array<int16_t,ViewSide*ViewSide> heightCache{},solidCache{};
+            // Columns holding at least one changed block. Almost every read misses
+            // `changed`; this skips the hash lookup for untouched columns.
+            std::array<uint16_t,ViewSide*ViewSide> changedColumns{};
             static constexpr int16_t NoHeight=INT16_MIN;
             size_t ColumnKey(int x,int z)const{return static_cast<size_t>((z-src.z*16+MaxReach)*ViewSide+(x-src.x*16+MaxReach));}
             bool Inside(IVec3 p) const {
@@ -307,7 +310,8 @@ namespace perlite::bedrock {
             BlockId Get(const IVec3& p) const override {
                 if (p.y>=kMinY+kHeight) return 0;
                 if (!Inside(p)) return GenBarrier();
-                if (auto it=changed.find(Key(p));it!=changed.end()) return it->second;
+                if (changedColumns[ColumnKey(p.x,p.z)])
+                    if (auto it=changed.find(Key(p));it!=changed.end()) return it->second;
                 const auto* col=Raw(p);
                 if (!col || p.y<kMinY) return GenBarrier();
                 const auto b=col->Get(p.x&15,p.y,p.z&15);
@@ -317,8 +321,8 @@ namespace perlite::bedrock {
             bool Set(IVec3 p,BlockId b) {
                 if (!Inside(p) || !Raw(p) || operations<=0) return false;
                 --operations;
-                changed[Key(p)]=b;
                 const size_t key=ColumnKey(p.x,p.z);
+                if (changed.insert_or_assign(Key(p),b).second && changedColumns[key]<UINT16_MAX) ++changedColumns[key];
                 if(p.y+1>=heightCache[key])heightCache[key]=NoHeight;
                 if(p.y+1>=solidCache[key])solidCache[key]=NoHeight;
                 if ((p.x>>4)==dst.x && (p.z>>4)==dst.z) {

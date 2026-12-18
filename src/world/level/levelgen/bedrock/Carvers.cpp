@@ -5,6 +5,8 @@
 
 #include <cmath>
 #include <mutex>
+#include <ranges>
+#include <unordered_map>
 #include <set>
 #include <string>
 
@@ -259,7 +261,58 @@ namespace perlite::bedrock {
         };
     }
 
+    struct Carvers::PlanCache {
+        static constexpr size_t kShards = 32, kPerShard = 512;
+        struct Shard {
+            std::mutex mutex;
+            std::unordered_map<uint64_t, std::shared_ptr<const Plan>> plans;
+            std::vector<uint64_t> order;  // FIFO eviction
+            size_t next = 0;
+        };
+        std::array<Shard, kShards> shards;
+        int minY = 0;
+        bool minYKnown = false;
+        std::mutex minYMutex;
+    };
+
+    Carvers::~Carvers() = default;
+
+    std::shared_ptr<const Carvers::Plan> Carvers::CachedPlan(int x, int z, int minY) const {
+        {
+            std::lock_guard lock(planCache->minYMutex);
+            if (!planCache->minYKnown) {
+                planCache->minY = minY;
+                planCache->minYKnown = true;
+            }
+            if (planCache->minY != minY)
+                return std::make_shared<const Plan>(PlanAt(x, z, minY));
+        }
+        const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) | static_cast<uint32_t>(z);
+        auto& shard = planCache->shards[(key * 0x9E3779B97F4A7C15ull) >> 59];
+        {
+            std::lock_guard lock(shard.mutex);
+            if (const auto it = shard.plans.find(key); it != shard.plans.end())
+                return it->second;
+        }
+        auto plan = std::make_shared<const Plan>(PlanAt(x, z, minY));
+        std::lock_guard lock(shard.mutex);
+        if (const auto [it, inserted] = shard.plans.emplace(key, plan); !inserted)
+            return it->second;
+        if (shard.order.size() < PlanCache::kPerShard) {
+            shard.order.push_back(key);
+        } else {
+            shard.plans.erase(shard.order[shard.next]);
+            shard.order[shard.next] = key;
+            shard.next = (shard.next + 1) % PlanCache::kPerShard;
+        }
+        return plan;
+    }
+
     Carvers::Carvers(uint32_t levelSeed) : levelSeed(levelSeed), multipliers(LargeFeatureMultipliers(levelSeed)) {
+        flags = std::make_unique<std::atomic<uint8_t>[]>(65536);
+        for (size_t i = 0; i < 65536; i++)
+            flags[i].store(0, std::memory_order_relaxed);
+        planCache = std::make_unique<PlanCache>();
         const BlockCatalog& c = BlockCatalog::Instance();
         air = 0;
         sandstone = c.DefaultBlock("sandstone");
@@ -267,10 +320,10 @@ namespace perlite::bedrock {
     }
 
     uint8_t Carvers::Flags(uint16_t block) const {
+        if (const uint8_t known = flags[block].load(std::memory_order_acquire); known & kKnown)
+            return known;
         static std::mutex mutex;
         std::lock_guard lock(mutex);
-        if (block < flags.size() && (flags[block] & kKnown))
-            return flags[block];
         static const std::set<std::string> shared = {"stone", "dirt", "coarse_dirt", "podzol", "grass_block", "mycelium", "snow_layer",
                                                      "packed_ice", "deepslate", "calcite", "sand", "red_sand", "gravel", "tuff",
                                                      "dirt_with_roots", "suspicious_sand", "sandstone", "chiseled_sandstone", "cut_sandstone",
@@ -296,9 +349,7 @@ namespace perlite::bedrock {
             f |= kGrassOrMycelium;
         if (name == "grass_block")
             f |= kGrass;
-        if (flags.size() <= block)
-            flags.resize(static_cast<size_t>(block) + 1, 0);
-        flags[block] = f;
+        flags[block].store(f, std::memory_order_release);
         return f;
     }
 
@@ -323,11 +374,13 @@ namespace perlite::bedrock {
         FluidCells fluids{noises, terrain, surface, chunk, nullptr, air, gb.water, gb.lava};
         const int cx = chunk.x, cz = chunk.z, minY = chunk.minY;
         const int maxY = chunk.minY + chunk.height - 1;
-        std::vector<Plan> plans;
-        plans.reserve(17 * 17);
+        thread_local std::vector<std::shared_ptr<const Plan>> planRefs;
+        planRefs.clear();
+        planRefs.reserve(17 * 17);
         for (int x = cx - 8; x <= cx + 8; x++)
             for (int z = cz - 8; z <= cz + 8; z++)
-                plans.push_back(PlanAt(x, z, minY));
+                planRefs.push_back(CachedPlan(x, z, minY));
+        const auto plans = planRefs | std::views::transform([](const auto& p) -> const Plan& { return *p; });
         for (int index = 0; index < 2; index++) {
             const int heightCap = kCarvers[index]->heightLimit;
             for (const Plan& plan : plans)
