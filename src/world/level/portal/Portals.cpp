@@ -218,7 +218,7 @@ namespace perlite {
     }
 
     void Server::ChangeDimension(Session& who, int dimension, double x, double y, double z) {
-        if (dimension < 0 || dimension >= kDimensionCount)
+        if (!ValidDimension(static_cast<abi::Dimension>(dimension)))
             return;
         if (dimension == who.DimensionId()) {
             who.Teleport(x, y, z);
@@ -250,7 +250,7 @@ namespace perlite {
         MobsIn(dimension).Show(who);
         SendWorldState(who);
         HookDimensionChange(who, from, dimension);
-        static const char* kNames[] = {"overworld", "the_nether", "the_end"};
+        static const char* kNames[] = {"overworld", "the_nether", "the_end", "custom dimension"};
         LogInfo(who.Name() + " went to the " + kNames[dimension]);
     }
 

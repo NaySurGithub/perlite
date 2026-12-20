@@ -91,6 +91,10 @@ namespace perlite {
     }
 
     int Server::ContainerKindOf(const std::string& blockName) {
+        if (blockName.contains(':') && !blockName.starts_with("minecraft:")) {
+            const auto* item = BlockCatalog::Instance().ItemByName(blockName);
+            if (item && item->block && item->custom && item->custom->base == "minecraft:barrel") return 1;
+        }
         const std::string n = Bare(blockName);
         if (n == "chest" || n == "trapped_chest")
             return 0;
@@ -1208,6 +1212,7 @@ namespace perlite {
             e.SetInt("z", c.z);
             e.SetByte("isMovable", 1);
             e.Set("Items", ItemListToNbt(c.slots));
+            if (!c.modData.empty()) e.SetString("PerliteMachineData", c.modData);
             if (c.kind == 0) {
                 e.SetByte("Findable",0);
                 if (c.paired) { e.SetByte("pairlead",c.pairLead?1:0);e.SetInt("pairx",c.pairX);e.SetInt("pairz",c.pairZ); }
@@ -1271,6 +1276,7 @@ namespace perlite {
             c.y = y;
             c.z = z;
             c.slots.assign(container::Slots(kind), ItemStack{});
+            if (auto data = e.String("PerliteMachineData"); data.size() <= 4096) c.modData = std::move(data);
             if (kind == container::Hopper) c.transferCooldown = static_cast<int>(std::clamp<int64_t>(e.Int("TransferCooldown"), 0, 8));
             ItemListFromNbt(e.Find("Items"), nullptr, c.slots);
             if (kind==container::Crafter) {

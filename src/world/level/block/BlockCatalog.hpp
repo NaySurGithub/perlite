@@ -11,6 +11,14 @@
 
 namespace perlite {
 
+    struct ModItemProperties {
+        std::string base, displayName, icon;
+        float attack = 0, saturation = 0, hardness = -1, resistance = -1;
+        int nutrition = 0, light = -1;
+        std::vector<uint8_t> ItemComponents(const struct CatalogItem& item) const;
+        std::vector<uint8_t> BlockProperties() const;
+    };
+
     struct CatalogItem {
         std::string name;
         int16_t networkId = 0;
@@ -21,6 +29,7 @@ namespace perlite {
         bool block = true;
         int maxStack = 0;
         int maxDurability = -1;
+        std::shared_ptr<const ModItemProperties> custom;
     };
 
     // A creative entry is a stack variant, not just an item registry id.
@@ -68,7 +77,11 @@ namespace perlite {
         // A name that stands for another block or item (content mods' blocks and items, simulated as
         // their base). Thread-safe to read once registered before use.
         void Alias(const std::string& name, const std::string& target);
-        void ClearContentAliases() { aliases.clear(); }
+        void ClearContentAliases();
+        bool RegisterContent(CatalogItem item);
+        void LockContent() { contentLocked = true; }
+        bool ContentLocked() const { return contentLocked; }
+        void RemoveContent(const std::string& name);
         void Unalias(const std::string& name);
         std::string Unaliased(const std::string& name) const;
         size_t StateCount() const { return states.size(); }
@@ -91,7 +104,7 @@ namespace perlite {
         std::unordered_map<int16_t, size_t> byId;
         std::unordered_map<int32_t, size_t> byHash;
         std::unordered_map<std::string, size_t> byName;
-        bool fromFiles = false;
+        bool fromFiles = false, contentLocked = false;
         mutable std::mutex resolveMutex;
         mutable std::unordered_map<std::string, uint16_t> resolved;
         mutable std::unordered_map<std::string, std::vector<int32_t>> hashesByName;

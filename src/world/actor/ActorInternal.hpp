@@ -77,6 +77,9 @@ namespace perlite {
         inline float BlastResistanceOf(uint16_t id);
         // Per block id, worked out once; read without a lock (an explosion reads tens of thousands).
         inline float BlastResistance(uint16_t id) {
+            const auto& catalog = BlockCatalog::Instance();
+            if (const auto* item = catalog.ItemByBlockHash(BlockRegistry::Instance().Hash(id)); item && item->custom)
+                return item->custom->resistance >= 0 ? item->custom->resistance : BlastResistanceOf(catalog.DefaultBlock(item->custom->base));
             static std::atomic<uint8_t> known[0x10000] = {};
             static float values[0x10000];
             if (known[id].load(std::memory_order_acquire))

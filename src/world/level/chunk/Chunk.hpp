@@ -28,7 +28,7 @@ namespace perlite {
     constexpr int kCells = 4096;
     constexpr uint8_t kDefaultBiome = 1;
 
-    enum Dimension : int { kOverworld = 0, kNether = 1, kEnd = 2, kDimensionCount = 3 };
+    enum Dimension : int { kOverworld = 0, kNether = 1, kEnd = 2, kCustom = 3, kDimensionCount = 4 };
 
     struct DimensionRange {
         int minY;

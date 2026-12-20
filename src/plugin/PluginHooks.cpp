@@ -68,10 +68,6 @@ namespace perlite {
             return static_cast<Session::DamageCause>(v);
         }
 
-        bool ValidDimension(abi::Dimension d) {
-            const int v = static_cast<int>(d);
-            return v >= 0 && v < kDimensionCount;
-        }
 
         std::string UuidText(const std::array<uint8_t, 16>& b) {
             static const char* hex = "0123456789abcdef";
@@ -384,6 +380,56 @@ namespace perlite {
         out.selected = inv.selected;
         return out;
     }
+#if PERLIN_API_REVISION >= 10
+    void Server::DispatchContentActors(uint64_t currentTick) {
+        if (currentTick % 4 || !plugins->AnyoneListens(abi::Event::ContentActors)) return;
+        std::vector<abi::EventContentActors> batches;
+        for (int d = 0; d < kDimensionCount; ++d) {
+            for (const auto& actor : MobsIn(d).All()) {
+                if (!actor.def || actor.deathTime || actor.health <= 0 ||
+                    std::string_view(actor.def->id).starts_with("minecraft:")) continue;
+                if (batches.empty() || batches.back().actors.size() == 128)
+                    batches.push_back({currentTick, {}});
+                batches.back().actors.push_back(EntityOf(actor, d));
+            }
+        }
+        for (const auto& batch : batches)
+            plugins->Dispatch<abi::Event::ContentActors>(batch);
+    }
+
+    bool Server::HookItemUse(Session& who, const ItemStack& item, bool offhand, bool onBlock, int x, int y, int z, int face) {
+        if (item.Empty() || !plugins->AnyoneListens(abi::Event::ItemUse)) return false;
+        return plugins->Dispatch<abi::Event::ItemUse>({who.Id(), ItemOf(item), offhand, onBlock,
+            {static_cast<abi::Dimension>(who.DimensionId()), x, y, z}, onBlock ? face : -1});
+    }
+
+    Result<abi::MachineState> Server::OpMachineRead(PluginCall& c, const abi::MachinePosition& r) {
+        auto* machine = OwnedMachine(c, r);
+        if (!machine) return Fail(Status::NotFound);
+        abi::MachineState state;
+        state.block = BlockRegistry::Instance().Name(BlockAt(machine->dimension, r.x, r.y, r.z));
+        state.data = machine->modData;
+        for (const auto& slot : machine->slots) state.slots.push_back(ItemOf(slot));
+        return state;
+    }
+
+    Result<void> Server::OpMachineWrite(PluginCall& c, const abi::MachineWriteRequest& r) {
+        if (r.data.size() > 4096 || r.slot < -1) return Fail(Status::BadArguments);
+        auto* machine = OwnedMachine(c, r.position);
+        if (!machine) return Fail(Status::NotFound);
+        if (r.slot >= 0) {
+            if (static_cast<size_t>(r.slot) >= machine->slots.size() || r.item.damage > 65535 ||
+                (r.item.count != 0 && r.item.name.empty())) return Fail(Status::BadArguments);
+            auto stack = StackOf(r.item);
+            if (!stack || r.item.count > static_cast<uint32_t>(MaxStack(stack->networkId))) return Fail(Status::BadArguments);
+            machine->slots[r.slot] = std::move(*stack);
+        }
+        machine->modData = r.data;
+        if (r.slot >= 0) PushContainer(*machine, true);
+        return {};
+    }
+#endif
+
     Result<void> Server::OpPlayerSetSlot(PluginCall&, const abi::PlayerSetSlotRequest& r) {
         PERLIN_PLAYER(r.player)
         const auto stack = StackOf(r.item);

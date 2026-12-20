@@ -74,6 +74,15 @@ namespace perlite {
 
         bool Flush(std::string* error = nullptr);
         // Perlite's versioned entity snapshot. It deliberately does not claim BDS actorprefix/digp interoperability.
+        bool BindCustomDimension(const std::string& id) {
+            const std::string key = "perlite:dimension:v1:3";
+            std::string value;
+            bool missing = false;
+            if (db.Get(key, value, missing)) return value == id;
+            if (!missing) return false;
+            db.Put(key, id);
+            return db.Commit() && db.Get(key, value) && value == id;
+        }
         bool LoadActors(int dimension, nbt::Value& data) const;
         void SaveActors(int dimension, const nbt::Value& data);
 

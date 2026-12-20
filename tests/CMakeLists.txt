@@ -51,6 +51,19 @@ target_include_directories(actor_api_policy_test PRIVATE "${PROJECT_SOURCE_DIR}/
 target_compile_features(actor_api_policy_test PRIVATE cxx_std_23)
 add_test(NAME actor_api_policy_test COMMAND actor_api_policy_test)
 perlite_test(server_actor_api_test)
+if(PERLITE_WASM_CLANG)
+    set(content_guest "${CMAKE_CURRENT_BINARY_DIR}/content_${PERLITE_TEST_WASM_TARGET}.wasm")
+    add_custom_command(OUTPUT "${content_guest}"
+        COMMAND "${PERLITE_WASM_CLANG}" --target=${PERLITE_TEST_WASM_TARGET} -O2 -nostdlib -ffreestanding
+                -fno-builtin -fvisibility=hidden -Wl,--no-entry -Wl,--export-dynamic -Wl,--allow-undefined
+                -I "${PERLIN_API_SDK_DIR}" -o "${content_guest}" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/content_server.c"
+        DEPENDS fixtures/content_server.c "${PERLIN_API_SDK_DIR}/perlin_abi.h" VERBATIM)
+    add_custom_target(content_guest_module DEPENDS "${content_guest}")
+    perlite_test(content_registry_test ARGS "${content_guest}")
+    add_dependencies(content_registry_test content_guest_module)
+else()
+    perlite_test(content_registry_test)
+endif()
 perlite_test(vanilla_noise_test)
 perlite_test(bedrock_worldgen_test)
 perlite_test(native_gameplay_test)

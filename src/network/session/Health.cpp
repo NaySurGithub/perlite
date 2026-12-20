@@ -434,7 +434,9 @@ namespace perlite {
     float Session::AttackDamage(const ItemStack& held) const {
         float damage = 1.0f;
         if (!held.Empty()) {
-            const std::string n = ItemNameOf(held.networkId);
+            const auto* item = BlockCatalog::Instance().ItemById(held.networkId);
+            const auto* custom = item ? item->custom.get() : nullptr;
+            const std::string n = custom ? custom->base : ItemNameOf(held.networkId);
             const auto tier = [&](float wood, float stone, float iron, float gold, float diamond, float netherite,
                                   float copper) {
                 if (n.contains("wooden_"))
@@ -453,7 +455,9 @@ namespace perlite {
                     return copper;
                 return 1.0f;
             };
-            if (n.ends_with("_sword"))
+            if (custom && custom->attack > 0)
+                damage = custom->attack;
+            else if (n.ends_with("_sword"))
                 damage = tier(5, 6, 7, 5, 8, 9, 6);
             else if (n.ends_with("_axe"))
                 damage = tier(4, 5, 6, 4, 7, 8, 5);
