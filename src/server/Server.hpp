@@ -92,6 +92,10 @@ namespace perlite {
         const ResourcePackManager& Packs() const { return packs; }
         ChunkManager& Chunks() { return *chunks; }
         ChunkManager& World(int dimension);
+        bool ValidDimension(abi::Dimension dimension) const {
+            const int d = static_cast<int>(dimension);
+            return (d >= kOverworld && d <= kEnd) || (d == kCustom && LoadedWorld(d));
+        }
         ChunkManager* LoadedWorld(int dimension) const;
         std::vector<Session*> PlayersIn(int dimension);
         void ChangeDimension(Session& who, int dimension, double x, double y, double z);
@@ -198,6 +202,7 @@ namespace perlite {
         // The dimension's entity list holding this id, or null.
         ActorManager* ManagerOf(uint64_t entity);
         struct BlockContainer {
+            std::string modData;
             int kind = 0;
             int x = 0, y = 0, z = 0;
             std::vector<ItemStack> slots;
@@ -368,6 +373,15 @@ namespace perlite {
                               const std::string& source);
         void HookPlayerDeath(Session& who, Session::DamageCause cause, const std::string& source);
         void HookPlayerRespawn(Session& who);
+#if PERLIN_API_REVISION >= 10
+        abi::host::Result<abi::Dimension> OpContentDimensionRegister(PluginCall&, const abi::ContentDimension&) override;
+        void DispatchContentActors(uint64_t currentTick);
+        bool HookItemUse(Session& who, const ItemStack& item, bool offhand, bool onBlock, int x, int y, int z, int face);
+        abi::host::Result<abi::MachineState> OpMachineRead(PluginCall&, const abi::MachinePosition&) override;
+        abi::host::Result<void> OpMachineWrite(PluginCall&, const abi::MachineWriteRequest&) override;
+        abi::host::Result<void> OpChunkFeatureRegister(PluginCall&, const abi::ChunkFeature&) override;
+        BlockContainer* OwnedMachine(PluginCall&, const abi::MachinePosition&);
+#endif
         bool HookPlayerUse(Session& who, int x, int y, int z, int face);
         bool HookPlayerAttack(Session& who, uint64_t target, float& damage);
         bool HookEntityDamage(Mob& mob, float& amount, Session* attacker);

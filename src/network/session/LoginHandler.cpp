@@ -308,6 +308,13 @@ namespace perlite {
             entry.state.bytes = block.nbt;
             g.blockProperties.push_back(std::move(entry));
         }
+        for (const auto& item : BlockCatalog::Instance().Items()) {
+            if (!item.custom || !item.block) continue;
+            proto::BlockPropertiesEntry entry;
+            entry.name = item.name;
+            entry.state.bytes = item.custom->BlockProperties();
+            g.blockProperties.push_back(std::move(entry));
+        }
         g.serverIdentifier = cfg.name;
         Send(g);
     }

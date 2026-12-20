@@ -165,7 +165,8 @@ namespace perlite {
             if (w)
                 chunksSaved += w->SaveDirty();
         SaveContainers();
-        for(int d=0;d<kDimensionCount;++d)storage->SaveActors(d,MobsIn(d).SavePersistent());
+        for (int d = 0; d < kDimensionCount; ++d)
+            if (d != kCustom || LoadedWorld(d)) storage->SaveActors(d, MobsIn(d).SavePersistent());
         SavePortals();
         fight->Save();
         if (announce)

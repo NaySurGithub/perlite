@@ -221,6 +221,16 @@ namespace perlite {
                 {"milk_bucket", {0, 0.0f, true, 32, "minecraft:bucket"}},
                 {"potion", {0, 0.0f, true, 32, "minecraft:glass_bottle"}},
             };
+            if (fullName.contains(':') && !fullName.starts_with("minecraft:")) {
+                const auto* item = BlockCatalog::Instance().ItemByName(fullName);
+                if (item && item->custom) {
+                    const auto& props = *item->custom;
+                    if (props.nutrition == 0) return FoodOf(props.base);
+                    thread_local FoodInfo custom;
+                    custom = {props.nutrition, props.saturation, false, 32, nullptr};
+                    return &custom;
+                }
+            }
             std::string n = fullName.starts_with("minecraft:") ? fullName.substr(10) : fullName;
             if (n == "clownfish")
                 n = "tropical_fish";

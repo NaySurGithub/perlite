@@ -155,7 +155,7 @@ namespace perlite {
             return;
         static std::mt19937 rng{std::random_device{}()};
         const int radius = static_cast<int>(std::clamp<uint32_t>(config.tickDistance, 1, 12));
-        for (int dimension : {kOverworld, kNether, kEnd}) {
+        for (int dimension = 0; dimension < kDimensionCount; ++dimension) {
             const std::vector<Session*> players = PlayersIn(dimension);
             if (players.empty())
                 continue;

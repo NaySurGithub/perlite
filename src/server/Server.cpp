@@ -164,7 +164,7 @@ namespace perlite {
             // packet (creative list, recipes) is encoded; clients that know it read that field.
             if (const CatalogItem* shield = catalog.ItemByName("minecraft:shield"))
                 net::context::SetShieldItemID(shield->networkId);
-            BuildItemPackets();
+            content.reset();
             // Native gameplay catalogs are authoritative. Never discover or import a BDS pack.
             config.resolvedVanillaPack.clear();
             config.structurePack.clear();
@@ -278,8 +278,11 @@ namespace perlite {
                 (std::filesystem::path(config.dataDir) / "worlds" / folder).string();
             plugins->LoadEmbedded(config.hostPlugins, worldDirectory);
         } else plugins->LoadDirectory(config.pluginDir);
+        BlockCatalog::Instance().LockContent();
+        BuildItemPackets();
         if(storage)for(int d=0;d<kDimensionCount;++d) {
             nbt::Value data;
+            if (d == kCustom && !LoadedWorld(d)) continue;
             if(!storage->LoadActors(d,data)||!MobsIn(d).LoadPersistent(data)) {
                 error="invalid or unsupported saved Perlite actors in dimension "+std::to_string(d)+"; restore a backup or enable its required mods";
                 plugins->UnloadAll();
@@ -577,6 +580,9 @@ namespace perlite {
             TickRandom();
             sections.Mark("random ticks");
             plugins->Pump();
+#if PERLIN_API_REVISION >= 10
+            DispatchContentActors(tick);
+#endif
             sections.Mark("plugins");
             AutosaveTick();
             sections.Mark("autosave");
@@ -989,6 +995,7 @@ namespace perlite {
         if (dimension <= kOverworld || dimension >= kDimensionCount)
             return *chunks;
         auto& slot = otherWorlds[static_cast<size_t>(dimension)];
+        if (!slot && dimension == kCustom) return *chunks;
         if (!slot) {
             std::string error;
             const std::string label = dimension == kNether ? "nether" : "end";
@@ -1808,7 +1815,9 @@ namespace perlite {
             entry.runtimeId = item.networkId;
             entry.componentBased = item.componentBased;
             entry.version = static_cast<proto2259::ItemstatesEntryVersion>(item.version);
-            if (const auto it = components.find(item.name); it != components.end())
+            if (item.custom)
+                entry.nbt.bytes = item.custom->ItemComponents(item);
+            else if (const auto it = components.find(item.name); it != components.end())
                 entry.nbt.bytes = *it->second;
             registry.itemstates.push_back(std::move(entry));
         }

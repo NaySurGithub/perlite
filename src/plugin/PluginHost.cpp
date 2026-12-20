@@ -1,6 +1,7 @@
 #include "plugin/PluginHost.hpp"
 
 #include "host/PluginCore.hpp"
+#include "host/PluginDependencies.hpp"
 #include "common/Json.hpp"
 #include "common/Log.hpp"
 #include "common/FileIo.hpp"
@@ -380,6 +381,24 @@ namespace perlite {
         std::ofstream(fs::path(p.dataDir) / "settings.json", std::ios::trunc) << text;
     }
 
+    static mods::PluginDescriptor DescribePlugin(const std::string& id, const std::string& text) {
+        mods::PluginDescriptor descriptor;
+        descriptor.id = id;
+        json::Value m;
+        if (!json::Parse(text, m) || !m.IsObject()) return descriptor;
+        descriptor.version = m["version"].String();
+        const auto& deps = m["dependencies"];
+        if (!deps.IsNull() && !deps.IsObject()) descriptor.error = "invalid dependencies";
+        for (const auto& [name, version] : deps.members)
+            descriptor.dependencies.push_back({name, version.String()});
+        return descriptor;
+    }
+
+    static void ReportDependencies(const std::vector<mods::PluginDescriptor>& descriptors) {
+        for (const auto& mod : descriptors)
+            if (!mod.error.empty()) LogWarn("Plugin " + mod.id + " not loaded: " + mod.error);
+    }
+
     void PluginHost::LoadDirectory(const std::string& dir) {
         std::error_code ec;
         if (dir.empty() || !fs::is_directory(dir, ec))
@@ -389,20 +408,31 @@ namespace perlite {
             if (entry.is_regular_file() && entry.path().extension() == ".wasm")
                 files.push_back(entry.path());
         std::ranges::sort(files);
-        for (const fs::path& file : files) {
-            std::string error;
-            if (!LoadFile(file.string(), error))
-                LogWarn("Plugin " + file.filename().string() + " not loaded: " + error);
+        std::vector<mods::PluginDescriptor> descriptors;
+        for (const auto& path : files) {
+            std::string text;
+            file::Read(fs::path(path).replace_extension(".json").string(), text);
+            descriptors.push_back(DescribePlugin(path.stem().string(), text));
         }
+        mods::LoadInDependencyOrder(descriptors, [&](size_t i) {
+            std::string error;
+            if (!LoadFile(files[i].string(), error) && error.empty()) error = "load failed";
+            return error;
+        });
+        ReportDependencies(descriptors);
         DispatchEncoded(abi::Event::ModsLoaded, {});
     }
 
     void PluginHost::LoadEmbedded(const std::vector<EmbeddedPlugin>& entries, const std::string& worldDirectory) {
-        for (const auto& entry : entries) {
+        std::vector<mods::PluginDescriptor> descriptors;
+        for (const auto& entry : entries) descriptors.push_back(DescribePlugin(entry.id, entry.manifest));
+        mods::LoadInDependencyOrder(descriptors, [&](size_t i) {
+            const auto& entry = entries[i];
             std::string error;
-            if (!LoadFile(entry.path, error, &entry, worldDirectory))
-                LogWarn("Singleplayer plugin " + entry.id + " not loaded: " + error);
-        }
+            if (!LoadFile(entry.path, error, &entry, worldDirectory) && error.empty()) error = "load failed";
+            return error;
+        });
+        ReportDependencies(descriptors);
         DispatchEncoded(abi::Event::ModsLoaded, {});
     }
 

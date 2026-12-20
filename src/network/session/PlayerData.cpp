@@ -63,7 +63,7 @@ namespace perlite {
             pitch = static_cast<float>(rot->list[1].real);
         }
         const int dim = static_cast<int>(root.Int("DimensionId", kOverworld));
-        dimension = dim >= kOverworld && dim < kDimensionCount ? dim : kOverworld;
+        dimension = server.ValidDimension(static_cast<abi::Dimension>(dim)) ? dim : kOverworld;
         if (!server.Config().forceGamemode) {
             const int mode = static_cast<int>(root.Int("PlayerGameMode", gameMode));
             if (mode == 0 || mode == 1 || mode == 2 || mode == 6) {

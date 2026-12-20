@@ -63,6 +63,22 @@ namespace perlite {
             }
             out.packet.groups.push_back(std::move(group));
         }
+        const auto groupIndex = static_cast<uint32_t>(out.packet.groups.size());
+        for (const auto& item : catalog.Items()) {
+            if (!item.custom) continue;
+            if (groupIndex == out.packet.groups.size()) {
+                CreativeContentPacketGroupsEntry group;
+                group.category = static_cast<CreativeContentPacketGroupsEntryCategory>(4);
+                group.iconItem.extra = ItemExtraDataWithoutBlockingTick{};
+                out.packet.groups.push_back(std::move(group));
+            }
+            out.entries.push_back({item.networkId, 0});
+            CreativeContentPacketItemsEntry entry;
+            entry.entryId = static_cast<uint32_t>(out.entries.size());
+            entry.item = Stack(catalog, item, 0);
+            entry.groupIndex = groupIndex;
+            out.packet.items.push_back(std::move(entry));
+        }
         return out;
     }
 }

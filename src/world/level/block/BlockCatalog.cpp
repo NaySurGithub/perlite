@@ -1,5 +1,6 @@
 #include "world/level/block/BlockCatalog.hpp"
 
+#include "protocol/NbtWriter.hpp"
 #include "common/Json.hpp"
 #include "common/Log.hpp"
 #include "common/FileIo.hpp"
@@ -47,6 +48,128 @@ namespace perlite {
         const auto it = byHash.find(hash);
         return it == byHash.end() ? nullptr : &items[it->second];
     }
+    std::vector<uint8_t> ModItemProperties::ItemComponents(const CatalogItem& item) const {
+        nbt::Writer w;
+        w.BeginRoot();
+        w.PutString("name", item.name);
+        w.PutInt("id", item.networkId);
+        w.BeginCompound("components");
+        w.BeginCompound("minecraft:display_name");
+        w.PutString("value", displayName.empty() ? item.name : displayName);
+        w.EndCompound();
+        w.BeginCompound("minecraft:icon");
+        w.PutString("texture", icon.empty() ? base.substr(base.find(':') + 1) : icon);
+        w.EndCompound();
+        if (item.block) {
+            w.BeginCompound("minecraft:block_placer");
+            w.PutString("block", item.name);
+            w.EndCompound();
+        }
+        if (item.maxDurability > 0) {
+            w.BeginCompound("minecraft:durability");
+            w.PutInt("max_durability", item.maxDurability);
+            w.EndCompound();
+        }
+        if (nutrition > 0) {
+            w.BeginCompound("minecraft:food");
+            w.PutInt("nutrition", nutrition);
+            w.PutFloat("saturation_modifier", saturation);
+            w.EndCompound();
+        }
+        w.BeginCompound("item_properties");
+        w.PutInt("max_stack_size", item.maxStack);
+        w.PutFloat("damage", attack);
+        w.EndCompound();
+        w.EndCompound();
+        w.EndCompound();
+        return std::move(w.Bytes());
+    }
+
+    std::vector<uint8_t> ModItemProperties::BlockProperties() const {
+        nbt::Writer w;
+        w.BeginRoot();
+        w.BeginCompound("components");
+        if (hardness >= 0) {
+            w.BeginCompound("minecraft:destructible_by_mining");
+            w.PutFloat("value", hardness);
+            w.EndCompound();
+        }
+        if (light >= 0) w.PutInt("minecraft:light_emission", light);
+        w.BeginCompound("minecraft:material_instances");
+        w.BeginCompound("*");
+        w.PutString("texture", icon.empty() ? base.substr(base.find(':') + 1) : icon);
+        w.PutString("render_method", "opaque");
+        w.EndCompound();
+        w.EndCompound();
+        w.EndCompound();
+        w.EndCompound();
+        return std::move(w.Bytes());
+    }
+
+    void BlockCatalog::ClearContentAliases() {
+        contentLocked = false;
+        while (!items.empty() && items.back().custom)
+            RemoveContent(items.back().name);
+        aliases.clear();
+    }
+
+    void BlockCatalog::RemoveContent(const std::string& name) {
+        const auto it = byName.find(name);
+        if (contentLocked || it == byName.end() || !items[it->second].custom) return;
+        const auto index = it->second;
+        auto& item = items[index];
+        if (item.block) {
+            states.erase(item.blockHash);
+            defaultByName.erase(item.name);
+            byHash.erase(item.blockHash);
+            hashesByName.clear();
+            resolved.clear();
+        }
+        byId.erase(item.networkId);
+        byName.erase(it);
+        if (index != items.size() - 1) {
+            item = std::move(items.back());
+            byId[item.networkId] = byName[item.name] = index;
+            if (item.block) byHash[item.blockHash] = index;
+        }
+        items.pop_back();
+    }
+
+    bool BlockCatalog::RegisterContent(CatalogItem item) {
+        if (contentLocked || !item.custom || item.name.starts_with("minecraft:") || !item.name.contains(':'))
+            return false;
+        const auto* old = ItemByName(item.name);
+        if (old && (!old->custom || old->block != item.block)) return false;
+        if (!old && Knows(item.name)) return false;
+        if (item.block) {
+            item.blockHash = BlockNetworkHash(item.name, {});
+            if (!old && (states.contains(item.blockHash) || byHash.contains(item.blockHash))) return false;
+        } else item.blockHash = 0;
+        uint32_t hash = 2166136261u;
+        for (unsigned char ch : item.name) hash = (hash ^ ch) * 16777619u;
+        item.networkId = old ? old->networkId : static_cast<int16_t>(8192 + hash % 24576);
+        if (!old) {
+            int attempts = 0;
+            while (byId.contains(item.networkId)) {
+                if (++attempts >= 24576) return false;
+                item.networkId = item.networkId == 32767 ? 8192 : item.networkId + 1;
+            }
+        }
+        item.componentBased = true;
+        item.version = 1;
+        if (old) RemoveContent(item.name);
+        if (item.block) {
+            states[item.blockHash] = {item.name, {}};
+            defaultByName[item.name] = item.blockHash;
+            byHash[item.blockHash] = items.size();
+            resolved.clear();
+            hashesByName.clear();
+        }
+        byName[item.name] = byId[item.networkId] = items.size();
+        items.push_back(std::move(item));
+        return true;
+    }
+
     void BlockCatalog::Alias(const std::string& name, const std::string& target) { aliases[name] = target; }
     void BlockCatalog::Unalias(const std::string& name) { aliases.erase(name); }
     std::string BlockCatalog::Unaliased(const std::string& name) const {

@@ -350,6 +350,7 @@ namespace perlite {
     std::string LootTables::BedrockItemName(const std::string& javaName) {
         const std::string n = Bare(javaName);
         const auto& catalog = BlockCatalog::Instance();
+        if (n.contains(':')) return catalog.ItemByName(n) ? n : std::string();
         const auto& m = JavaToBedrockItem();
         if (const auto it = m.find(n); it != m.end())
             if (catalog.ItemByName("minecraft:" + it->second))
@@ -377,6 +378,8 @@ namespace perlite {
     }
 
     float LootTables::Hardness(const std::string& bedrockBlock) {
+        if (const auto* item = BlockCatalog::Instance().ItemByName(bedrockBlock); item && item->custom)
+            return item->custom->hardness >= 0 ? item->custom->hardness : Hardness(item->custom->base);
         const auto& t = HarvestTable();
         const auto it = t.find(Bare(bedrockBlock));
         return it == t.end() ? 1.0f : it->second.hardness;

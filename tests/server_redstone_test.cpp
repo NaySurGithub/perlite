@@ -78,7 +78,7 @@ int main(int argc,char** argv) {
     };
     r.Clear();world.clear();
     set(at(0),named("redstone_block"));
-    set(at(1),state("unpowered_repeater",{{"minecraft:cardinal_direction",std::string("west")},{"repeater_delay",int32_t(0)}}));
+    set(at(1),state("unpowered_repeater",{{"locked",false},{"minecraft:cardinal_direction",std::string("west")},{"repeater_delay",int32_t(0)}}));
     set(at(2),named("redstone_wire"));set(at(1,6,1),named("redstone_wire"));r.Tick(70,a);
     CHECK(block(at(1),"unpowered_repeater"));r.Tick(71,a);CHECK(power(at(2))==0);
     r.Tick(72,a);CHECK(block(at(1),"powered_repeater"));CHECK(power(at(2))==15);CHECK(power(at(1,6,1))==0);
